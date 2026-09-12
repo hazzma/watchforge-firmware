@@ -1,0 +1,71 @@
+#include "max17048.h"
+#include "touch_cst9217.h"
+#include "driver/i2c_master.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "MAX17048";
+static i2c_master_dev_handle_t max17048_dev_handle = NULL;
+static bool max17048_detected = false;
+
+static uint16_t read_reg16(uint8_t reg) {
+    if (!max17048_dev_handle) return 0;
+    uint8_t data[2] = {0};
+
+    if (i2c_bus_mutex && xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
+        return 0;
+    }
+
+    esp_err_t err = i2c_master_transmit(max17048_dev_handle, &reg, 1, pdMS_TO_TICKS(10));
+    if (err != ESP_OK) {
+        if (i2c_bus_mutex) xSemaphoreGive(i2c_bus_mutex);
+        return 0;
+    }
+    esp_rom_delay_us(500);
+    err = i2c_master_receive(max17048_dev_handle, data, 2, pdMS_TO_TICKS(10));
+    if (i2c_bus_mutex) xSemaphoreGive(i2c_bus_mutex);
+
+    if (err != ESP_OK) return 0;
+
+    return ((uint16_t)data[0] << 8) | data[1];
+}
+
+esp_err_t max17048_init(void) {
+    if (!i2c_bus_handle) {
+        ESP_LOGW(TAG, "I2C bus not ready for MAX17048");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = MAX17048_I2C_ADDR,
+        .scl_speed_hz = 400000,
+    };
+
+    esp_err_t err = i2c_master_bus_add_device(i2c_bus_handle, &dev_cfg, &max17048_dev_handle);
+    if (err != ESP_OK) return err;
+
+    uint16_t ver = read_reg16(0x08); // Version register
+    max17048_detected = (ver > 0);
+    ESP_LOGI(TAG, "MAX17048 Fuel Gauge: %s (Ver: 0x%04X)", max17048_detected ? "FOUND (0x36)" : "NOT DETECTED", ver);
+    return ESP_OK;
+}
+
+bool max17048_read(float *voltage, float *soc) {
+    if (!max17048_detected) {
+        *voltage = 3.85f;
+        *soc = 88.0f;
+        return false;
+    }
+
+    uint16_t vcell_raw = read_reg16(0x02);
+    uint16_t soc_raw = read_reg16(0x04);
+
+    if (vcell_raw == 0 && soc_raw == 0) return false;
+
+    *voltage = (float)(vcell_raw >> 4) * 0.00125f;
+    *soc = (float)(soc_raw >> 8) + (float)(soc_raw & 0xFF) / 256.0f;
+    return true;
+}

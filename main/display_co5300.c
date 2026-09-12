@@ -1,0 +1,392 @@
+#include "esp_timer.h"
+#include "display_co5300.h"
+#include <string.h>
+#include <stdlib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+
+static const char *TAG = "CO5300";
+static spi_device_handle_t spi_dev = NULL;
+
+static SemaphoreHandle_t s_te_sem = NULL;
+static volatile uint32_t s_last_te_time_us = 0;
+static volatile uint32_t s_last_te_elapsed_us = 0;
+static uint32_t s_te_smart_window_us = 4000;
+static SemaphoreHandle_t s_dma_flush_sem = NULL;
+static volatile bool s_dma_flush_in_progress = false;
+static volatile uint32_t s_last_dma_start_us = 0;
+static volatile uint32_t s_last_dma_duration_us = 0;
+
+void display_set_te_smart_window_us(uint32_t window_us) {
+    s_te_smart_window_us = window_us;
+}
+
+uint32_t display_get_last_dma_time_us(void) {
+    return s_last_dma_duration_us;
+}
+
+uint32_t display_get_last_te_elapsed_us(void) {
+    return s_last_te_elapsed_us;
+}
+
+static void IRAM_ATTR te_gpio_isr_handler(void *arg) {
+    s_last_te_time_us = esp_timer_get_time();
+    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+    if (s_te_sem) {
+        xSemaphoreGiveFromISR(s_te_sem, &xHigherPriorityTaskWoken);
+        if (xHigherPriorityTaskWoken) {
+            portYIELD_FROM_ISR();
+        }
+    }
+}
+
+static void IRAM_ATTR spi_post_transfer_cb(spi_transaction_t *trans) {
+    if (trans->user == (void *)1) { // Marker: final chunk of slice
+        s_last_dma_duration_us = (uint32_t)(esp_timer_get_time() - s_last_dma_start_us);
+        gpio_set_level(LCD_CS_PIN, 1);
+        s_dma_flush_in_progress = false;
+        if (s_dma_flush_sem) {
+            BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+            xSemaphoreGiveFromISR(s_dma_flush_sem, &xHigherPriorityTaskWoken);
+            if (xHigherPriorityTaskWoken) {
+                portYIELD_FROM_ISR();
+            }
+        }
+    }
+}
+
+bool display_wait_te_smart(void) {
+    if (!s_te_sem) return false;
+    if (s_te_smart_window_us == 0xFFFFFFFF) {
+        // Mode: TE completely disabled (free run)
+        return true;
+    }
+    uint32_t now = esp_timer_get_time();
+    uint32_t elapsed = now - s_last_te_time_us;
+    s_last_te_elapsed_us = elapsed;
+    // If recent TE pulse arrived within configured safe window, we are safely in the vertical blanking zone
+    if (elapsed < s_te_smart_window_us) {
+        return true;
+    }
+    // Otherwise wait for the upcoming TE rising edge
+    xSemaphoreTake(s_te_sem, 0); // Drain stale
+    return (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(18)) == pdTRUE);
+}
+
+void display_wait_flush_done(void) {
+    if (s_dma_flush_in_progress && s_dma_flush_sem) {
+        xSemaphoreTake(s_dma_flush_sem, portMAX_DELAY);
+    }
+}
+
+bool display_wait_te(uint32_t timeout_ms) {
+    if (!s_te_sem) return false;
+    xSemaphoreTake(s_te_sem, 0); // Drain any stale pulse
+    return (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE);
+}
+
+
+// Static DMA-capable internal buffers for register parameters
+static uint8_t s_cmd_data8 = 0;
+static uint8_t s_cmd_data16[4] = {0};
+
+#define CS_LOW()   gpio_set_level(LCD_CS_PIN, 0)
+#define CS_HIGH()  gpio_set_level(LCD_CS_PIN, 1)
+
+static void write_cmd(uint8_t cmd) {
+    CS_LOW();
+    spi_transaction_ext_t t = {0};
+    t.base.flags = 0; // 1-1-1 Single SPI
+    t.base.cmd = 0x02;
+    t.base.addr = ((uint32_t)cmd) << 8;
+    t.base.length = 0;
+    spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
+    CS_HIGH();
+}
+
+static void write_cmd_data8(uint8_t cmd, uint8_t data) {
+    CS_LOW();
+    s_cmd_data8 = data;
+    spi_transaction_ext_t t = {0};
+    t.base.flags = 0;
+    t.base.cmd = 0x02;
+    t.base.addr = ((uint32_t)cmd) << 8;
+    t.base.tx_buffer = &s_cmd_data8;
+    t.base.length = 8;
+    spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
+    CS_HIGH();
+}
+
+static void write_cmd_data16_data16(uint8_t cmd, uint16_t d1, uint16_t d2) {
+    CS_LOW();
+    s_cmd_data16[0] = (uint8_t)(d1 >> 8);
+    s_cmd_data16[1] = (uint8_t)(d1 & 0xFF);
+    s_cmd_data16[2] = (uint8_t)(d2 >> 8);
+    s_cmd_data16[3] = (uint8_t)(d2 & 0xFF);
+    spi_transaction_ext_t t = {0};
+    t.base.flags = 0;
+    t.base.cmd = 0x02;
+    t.base.addr = ((uint32_t)cmd) << 8;
+    t.base.tx_buffer = s_cmd_data16;
+    t.base.length = 32;
+    spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
+    CS_HIGH();
+}
+
+void display_set_brightness(uint8_t level) {
+    if (!spi_dev) return;
+    write_cmd_data8(0x51, level);
+}
+
+void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h) {
+    if (!spi_dev || !bitmap || w <= 0 || h <= 0) return;
+
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x + w > LCD_W) w = LCD_W - x;
+    if (y + h > LCD_H) h = LCD_H - y;
+    if (w <= 0 || h <= 0) return;
+
+    uint16_t x0 = x + LCD_COL_OFFSET;
+    uint16_t x1 = x + w - 1 + LCD_COL_OFFSET;
+    uint16_t y0 = y + LCD_ROW_OFFSET;
+    uint16_t y1 = y + h - 1 + LCD_ROW_OFFSET;
+
+    write_cmd_data16_data16(0x2A, x0, x1);
+    write_cmd_data16_data16(0x2B, y0, y1);
+    write_cmd(0x2C); // Memory Write Start
+
+    uint32_t total_bytes = (uint32_t)w * h * 2;
+    const uint8_t *ptr = (const uint8_t *)bitmap;
+    const uint32_t MAX_DMA_CHUNK = 32000; // SPI hardware transaction limit is 32764 bytes
+
+    bool first_send = true;
+    CS_LOW();
+    while (total_bytes > 0) {
+        uint32_t chunk = (total_bytes > MAX_DMA_CHUNK) ? MAX_DMA_CHUNK : total_bytes;
+        spi_transaction_ext_t t;
+        memset(&t, 0, sizeof(t));
+
+        if (first_send) {
+            t.base.flags = SPI_TRANS_MODE_QIO; // 1-1-4 QSPI Data Stream with cmd=0x32 and addr=0x003C00
+            t.base.cmd = 0x32;
+            t.base.addr = 0x003C00;
+            first_send = false;
+        } else {
+            // Subsequent chunks: suppress CMD and ADDR to prevent 4-byte header injection into GRAM
+            t.base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD | SPI_TRANS_VARIABLE_ADDR | SPI_TRANS_VARIABLE_DUMMY;
+            t.command_bits = 0;
+            t.address_bits = 0;
+            t.dummy_bits = 0;
+        }
+
+        t.base.tx_buffer = ptr;
+        t.base.length = chunk * 8; // in bits
+        spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
+        ptr += chunk;
+        total_bytes -= chunk;
+    }
+    CS_HIGH();
+}
+
+
+static spi_transaction_ext_t s_async_trans_pool[4];
+
+void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h) {
+    if (!spi_dev || !bitmap || w <= 0 || h <= 0) return;
+
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x + w > LCD_W) w = LCD_W - x;
+    if (y + h > LCD_H) h = LCD_H - y;
+    if (w <= 0 || h <= 0) return;
+
+    uint16_t x0 = x + LCD_COL_OFFSET;
+    uint16_t x1 = x + w - 1 + LCD_COL_OFFSET;
+    uint16_t y0 = y + LCD_ROW_OFFSET;
+    uint16_t y1 = y + h - 1 + LCD_ROW_OFFSET;
+
+    write_cmd_data16_data16(0x2A, x0, x1);
+    write_cmd_data16_data16(0x2B, y0, y1);
+    write_cmd(0x2C); // Memory Write Start
+
+    uint32_t total_bytes = (uint32_t)w * h * 2;
+    const uint8_t *ptr = (const uint8_t *)bitmap;
+    const uint32_t MAX_DMA_CHUNK = 32000;
+
+    int chunk_idx = 0;
+    bool first_send = true;
+    CS_LOW();
+    s_last_dma_start_us = esp_timer_get_time();
+    s_dma_flush_in_progress = true;
+
+    while (total_bytes > 0 && chunk_idx < 4) {
+        uint32_t chunk = (total_bytes > MAX_DMA_CHUNK) ? MAX_DMA_CHUNK : total_bytes;
+        spi_transaction_ext_t *t = &s_async_trans_pool[chunk_idx];
+        memset(t, 0, sizeof(spi_transaction_ext_t));
+
+        if (first_send) {
+            t->base.flags = SPI_TRANS_MODE_QIO;
+            t->base.cmd = 0x32;
+            t->base.addr = 0x003C00;
+            first_send = false;
+        } else {
+            t->base.flags = SPI_TRANS_MODE_QIO | SPI_TRANS_VARIABLE_CMD | SPI_TRANS_VARIABLE_ADDR | SPI_TRANS_VARIABLE_DUMMY;
+            t->command_bits = 0;
+            t->address_bits = 0;
+            t->dummy_bits = 0;
+        }
+
+        t->base.tx_buffer = ptr;
+        t->base.length = chunk * 8; // in bits
+
+        ptr += chunk;
+        total_bytes -= chunk;
+
+        if (total_bytes == 0) {
+            t->base.user = (void *)1; // Last chunk marker
+        } else {
+            t->base.user = NULL;
+        }
+
+        spi_device_queue_trans(spi_dev, (spi_transaction_t *)t, portMAX_DELAY);
+        chunk_idx++;
+    }
+}
+
+void display_fill_screen(uint16_t color) {
+    if (color == 0x07FF) color = COLOR_CYAN_FIX;
+    if (!spi_dev) return;
+
+    int chunk_lines = 20;
+    size_t chunk_bytes = LCD_W * chunk_lines * sizeof(uint16_t);
+    uint16_t *buf = (uint16_t *)heap_caps_aligned_alloc(64, chunk_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!buf) return;
+
+    uint8_t msb = (uint8_t)(color >> 8);
+    uint8_t lsb = (uint8_t)(color & 0xFF);
+    for (int i = 0; i < LCD_W * chunk_lines; i++) {
+        ((uint8_t *)buf)[i * 2]     = msb;
+        ((uint8_t *)buf)[i * 2 + 1] = lsb;
+    }
+
+    for (int y = 0; y < LCD_H; y += chunk_lines) {
+        int h = (y + chunk_lines > LCD_H) ? (LCD_H - y) : chunk_lines;
+        display_draw_bitmap(0, y, buf, LCD_W, h);
+    }
+
+    free(buf);
+}
+
+esp_err_t display_co5300_init(void) {
+    ESP_LOGI(TAG, "Initializing CO5300 80MHz QSPI Display (Full Frame Direct DMA)...");
+
+    // 1. OLED Power Enable (GPIO 8)
+    gpio_config_t pwr_cfg = {
+        .pin_bit_mask = (1ULL << LCD_EN_PIN) | (1ULL << LCD_CS_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&pwr_cfg);
+    gpio_set_level(LCD_EN_PIN, 1);
+    gpio_set_drive_capability(LCD_EN_PIN, GPIO_DRIVE_CAP_3);
+    CS_HIGH();
+    vTaskDelay(pdMS_TO_TICKS(30));
+
+    // 2. SPI Bus Configuration with explicit Quad SPI pin binding
+    spi_bus_config_t buscfg;
+    memset(&buscfg, 0, sizeof(buscfg));
+    buscfg.sclk_io_num = LCD_SCLK_PIN;
+    buscfg.data0_io_num = LCD_SDIO0_PIN;
+    buscfg.data1_io_num = LCD_SDIO1_PIN;
+    buscfg.data2_io_num = LCD_SDIO2_PIN;
+    buscfg.data3_io_num = LCD_SDIO3_PIN;
+    buscfg.quadwp_io_num = LCD_SDIO2_PIN;
+    buscfg.quadhd_io_num = LCD_SDIO3_PIN;
+    buscfg.data4_io_num = -1;
+    buscfg.data5_io_num = -1;
+    buscfg.data6_io_num = -1;
+    buscfg.data7_io_num = -1;
+    buscfg.max_transfer_sz = LCD_W * LCD_H * sizeof(uint16_t) + 64;
+    buscfg.flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_GPIO_PINS | SPICOMMON_BUSFLAG_QUAD;
+
+    esp_err_t ret = spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "spi_bus_initialize failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    // 3. SPI Device Configuration (80MHz QSPI Half-Duplex)
+    spi_device_interface_config_t devcfg = {
+        .command_bits = 8,
+        .address_bits = 24,
+        .dummy_bits = 0,
+        .mode = 0,
+        .clock_speed_hz = 80 * 1000 * 1000, // 80MHz
+        .spics_io_num = -1, // Manual CS control for lowest latency
+        .flags = SPI_DEVICE_HALFDUPLEX,
+        .queue_size = 8,
+        .post_cb = spi_post_transfer_cb,
+    };
+
+    ret = spi_bus_add_device(SPI2_HOST, &devcfg, &spi_dev);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "spi_bus_add_device failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    // 4. Panel Init Sequence
+    write_cmd(0x01); // Software Reset
+    vTaskDelay(pdMS_TO_TICKS(120));
+
+    write_cmd(0x11); // Sleep Out
+    vTaskDelay(pdMS_TO_TICKS(120));
+
+    write_cmd_data8(0xFE, 0x00);
+    write_cmd_data8(0xC4, 0x80); // Enable Quad SPI mode
+    write_cmd_data8(0x3A, 0x55); // 16-bit RGB565 format
+    write_cmd_data8(0x53, 0x20); // Write CTRL Display1
+    write_cmd_data8(0x63, 0xFF); // HBM Brightness (Max)
+    write_cmd(0x29);             // Display ON
+    vTaskDelay(pdMS_TO_TICKS(20));
+    write_cmd_data8(0x51, 0xFF); // Normal Mode Brightness 100%
+    write_cmd_data8(0x58, 0x00); // Contrast Off (Normal)
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    // 5. Enable Hardware Tearing Effect (TE) Line (Command 0x35: Mode 0 = V-Blank only)
+    write_cmd_data8(0x35, 0x00);
+
+    // 6. Configure Hardware TE Pin (GPIO 21) as Rising Edge Interrupt
+    s_te_sem = xSemaphoreCreateBinary();
+    s_dma_flush_sem = xSemaphoreCreateBinary();
+    gpio_config_t te_cfg = {
+        .pin_bit_mask = (1ULL << LCD_TE_PIN),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_POSEDGE,
+    };
+    gpio_config(&te_cfg);
+
+    esp_err_t isr_ret = gpio_install_isr_service(0);
+    if (isr_ret != ESP_OK && isr_ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "gpio_install_isr_service: %s", esp_err_to_name(isr_ret));
+    }
+    gpio_isr_handler_add(LCD_TE_PIN, te_gpio_isr_handler, NULL);
+
+    // Clear entire screen to black
+    display_fill_screen(0x0000);
+
+    bool te_ok = display_wait_te(50);
+    ESP_LOGI(TAG, "Hardware TE Pin Probing (GPIO %d): %s", LCD_TE_PIN, te_ok ? "PULSE DETECTED (60Hz VSYNC ACTIVE)" : "NO PULSE DETECTED (FALLBACK FREE-RUN)");
+
+    ESP_LOGI(TAG, "CO5300 AMOLED Panel Initialized @ 80MHz successfully (Direct Polling QSPI with DMA Chunking)! ");
+    return ESP_OK;
+}
