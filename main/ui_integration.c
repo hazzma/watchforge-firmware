@@ -16,20 +16,17 @@
 
 static const char *TAG = "UI_INT";
 
-#define LVGL_BUF_LINES 48
+#define LVGL_BUF_LINES 100
 
 // Compile-Time Validations (Zero-Overhead Static Assertions)
 _Static_assert(sizeof(lv_color_t) == 2, "LVGL Color depth must be 16-bit RGB565!");
-// Buffers are full-frame allocated in 8MB Octal PSRAM (411.6 KB each) // 100 lines double buffer (82 KB each in Internal DMA RAM, 5 slices per full-frame) // 60 lines double buffer (49.2 KB each in Internal DMA RAM)
+// 100 lines double buffer (82 KB each in Internal DMA RAM, 5 slices per full-frame)
 
 static lv_disp_draw_buf_t draw_buf;
 static lv_disp_drv_t      disp_drv;
 static lv_color_t        *buf1 = NULL;
 static lv_color_t        *buf2 = NULL;
 static bool               lvgl_ready = false;
-
-static lv_img_dsc_t       s_psram_wallpaper;
-static uint8_t           *s_psram_wallpaper_data = NULL;
 
 SemaphoreHandle_t lvgl_mutex = NULL;
 static lv_obj_t *fps_label = NULL;
@@ -724,44 +721,27 @@ void ui_integration_init(void) {
     indev_drv.read_cb = my_touch_read_cb;
     lv_indev_drv_register(&indev_drv);
 
-    // 6. Initialize WatchForge UI (Library 5)
+    // 6. Initialize WatchForge UI (CMF Watch Pro)
     ui_init();
 
-    // 7. Safely cache heavy 411.6 KB wallpaper in 8MB Octal PSRAM via dynamic RAM descriptor
-    extern const lv_img_dsc_t ui_koloro_1716820713807;
-    if (ui_koloro_1716820713807.data_size > 0 && ui_koloro_1716820713807.data) {
-        s_psram_wallpaper_data = (uint8_t *)heap_caps_malloc(ui_koloro_1716820713807.data_size, MALLOC_CAP_SPIRAM);
-        if (s_psram_wallpaper_data) {
-            memcpy(s_psram_wallpaper_data, ui_koloro_1716820713807.data, ui_koloro_1716820713807.data_size);
-            s_psram_wallpaper = ui_koloro_1716820713807;
-            s_psram_wallpaper.data = s_psram_wallpaper_data;
-            // Apply PSRAM wallpaper specifically to Home watchface wallpaper object only!
-            if (ui_scr_cmfpro_main_home_wallpaper) {
-                lv_img_set_src(ui_scr_cmfpro_main_home_wallpaper, &s_psram_wallpaper);
-            }
-            // Ensure root screen is pure AMOLED black without any wallpaper
-            if (ui_scr_cmfpro_main) {
-                lv_obj_set_style_bg_img_src(ui_scr_cmfpro_main, NULL, LV_PART_MAIN);
-                lv_obj_set_style_bg_color(ui_scr_cmfpro_main, lv_color_hex(0x000000), LV_PART_MAIN);
-                lv_obj_set_style_bg_opa(ui_scr_cmfpro_main, LV_OPA_COVER, LV_PART_MAIN);
-            }
-            // Explicitly set all non-home tiles to pure solid black
-            lv_obj_t *non_home_tiles[] = {
-                ui_scr_cmfpro_main_tile_0_1,
-                ui_scr_cmfpro_main_tile_2_1,
-                ui_scr_cmfpro_main_tile_3_1,
-                ui_scr_cmfpro_main_tile_4_1,
-                ui_scr_cmfpro_main_tile_1_0,
-                ui_scr_cmfpro_main_tile_1_2
-            };
-            for (size_t i = 0; i < sizeof(non_home_tiles) / sizeof(non_home_tiles[0]); i++) {
-                if (non_home_tiles[i]) {
-                    lv_obj_set_style_bg_img_src(non_home_tiles[i], NULL, LV_PART_MAIN);
-                    lv_obj_set_style_bg_color(non_home_tiles[i], lv_color_hex(0x000000), LV_PART_MAIN);
-                    lv_obj_set_style_bg_opa(non_home_tiles[i], LV_OPA_COVER, LV_PART_MAIN);
-                }
-            }
-            ESP_LOGI(TAG, "Successfully cached wallpaper in Octal PSRAM and applied exclusively to Home tile (others pure black)");
+    // 7. Pure #000000 AMOLED Black on root screen and all tiles (no wallpaper)
+    if (ui_scr_cmfpro_main) {
+        lv_obj_set_style_bg_color(ui_scr_cmfpro_main, lv_color_hex(0x000000), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(ui_scr_cmfpro_main, LV_OPA_COVER, LV_PART_MAIN);
+    }
+    lv_obj_t *all_tiles[] = {
+        ui_scr_cmfpro_main_tile_1_1,
+        ui_scr_cmfpro_main_tile_0_1,
+        ui_scr_cmfpro_main_tile_2_1,
+        ui_scr_cmfpro_main_tile_3_1,
+        ui_scr_cmfpro_main_tile_4_1,
+        ui_scr_cmfpro_main_tile_1_0,
+        ui_scr_cmfpro_main_tile_1_2
+    };
+    for (size_t i = 0; i < sizeof(all_tiles) / sizeof(all_tiles[0]); i++) {
+        if (all_tiles[i]) {
+            lv_obj_set_style_bg_color(all_tiles[i], lv_color_hex(0x000000), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(all_tiles[i], LV_OPA_COVER, LV_PART_MAIN);
         }
     }
 

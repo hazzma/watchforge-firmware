@@ -15,7 +15,6 @@
 void ui_event_cmf_cc_settings(lv_event_t * e);
 void ui_tileview_control_gesture_cb_scr_cmfpro_main(lv_event_t * e);
 void ui_tileview_control_dismiss_cb_scr_cmfpro_main(lv_event_t * e);
-void ui_home_wallpaper_scroll_cb_scr_cmfpro_main(lv_event_t * e);
 void ui_tileview_scroll_cb_scr_cmfpro_main(lv_event_t * e);
 void ui_event_cmf_set_back(lv_event_t * e);
 void ui_event_cmf_set_wifi_row(lv_event_t * e);
@@ -33,7 +32,6 @@ void ui_event_scr_cmfpro_keyboard_screen(lv_event_t * e);
 // Globals
 lv_obj_t *ui_scr_cmfpro_main = NULL;
 lv_obj_t *ui_scr_cmfpro_main_tileview = NULL;
-lv_obj_t *ui_scr_cmfpro_main_home_wallpaper = NULL;
 lv_obj_t *ui_scr_cmfpro_main_tile_1_1 = NULL;
 lv_obj_t *ui_scr_cmfpro_main_tile_1_0 = NULL;
 lv_obj_t *ui_scr_cmfpro_main_tile_1_2 = NULL;
@@ -153,15 +151,6 @@ void ui_scr_cmfpro_main_screen_init(void) {
     ui_scr_cmfpro_main_tile_1_1 = lv_tileview_add_tile(ui_scr_cmfpro_main_tileview, 1, 1, LV_DIR_HOR | LV_DIR_VER);
     lv_obj_clear_flag(ui_scr_cmfpro_main_tile_1_1, LV_OBJ_FLAG_SCROLLABLE);
     parent = ui_scr_cmfpro_main_tile_1_1;
-    // Hybrid AMOLED Wallpaper: Home-only image object with pure black base for fade-to-black
-    lv_obj_set_style_bg_color(ui_scr_cmfpro_main_tile_1_1, lv_color_hex(0x000000), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_scr_cmfpro_main_tile_1_1, LV_OPA_COVER, LV_PART_MAIN);
-    ui_scr_cmfpro_main_home_wallpaper = lv_img_create(ui_scr_cmfpro_main_tile_1_1);
-    lv_img_set_src(ui_scr_cmfpro_main_home_wallpaper, &ui_koloro_1716820713807);
-    lv_obj_set_pos(ui_scr_cmfpro_main_home_wallpaper, 0, 0);
-    lv_obj_clear_flag(ui_scr_cmfpro_main_home_wallpaper, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_move_background(ui_scr_cmfpro_main_home_wallpaper);
-
     ui_cmf_home_clock = lv_label_create(parent);
     lv_obj_clear_flag(ui_cmf_home_clock, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_home_clock, "10:09");
@@ -196,6 +185,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_pos(ui_cmf_pill_steps, 20, 290);
     ui_cmf_pill_steps_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_pill_steps_ico, &ui_img_cmf_pill_steps_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_pill_steps_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_pill_steps_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_pill_steps_ico, 28);
     lv_obj_set_height(ui_cmf_pill_steps_ico, 28);
     lv_obj_set_pos(ui_cmf_pill_steps_ico, 36, 316);
@@ -203,7 +194,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_pill_steps_val, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_pill_steps_val, "8,420");
     lv_obj_set_style_text_color(ui_cmf_pill_steps_val, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_pill_steps_val, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_pill_steps_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_pill_steps_val, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_pill_steps_val, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_pill_steps_val, 110);
@@ -223,6 +214,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_pos(ui_cmf_pill_batt, 212, 290);
     ui_cmf_pill_batt_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_pill_batt_ico, &ui_img_cmf_pill_batt_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_pill_batt_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_pill_batt_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_pill_batt_ico, 28);
     lv_obj_set_height(ui_cmf_pill_batt_ico, 28);
     lv_obj_set_pos(ui_cmf_pill_batt_ico, 228, 316);
@@ -230,7 +223,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_pill_batt_val, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_pill_batt_val, "88%");
     lv_obj_set_style_text_color(ui_cmf_pill_batt_val, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_pill_batt_val, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_pill_batt_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_pill_batt_val, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_pill_batt_val, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_pill_batt_val, 100);
@@ -263,7 +256,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_pill_phone_txt, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_pill_phone_txt, "Phone");
     lv_obj_set_style_text_color(ui_cmf_pill_phone_txt, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_pill_phone_txt, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_pill_phone_txt, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_pill_phone_txt, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_pill_phone_txt, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_pill_phone_txt, 120);
@@ -277,7 +270,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_notif_hdr, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_notif_hdr, "ALERTS");
     lv_obj_set_style_text_color(ui_cmf_notif_hdr, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_notif_hdr, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_notif_hdr, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_notif_hdr, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_notif_hdr, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_hdr, 220);
@@ -292,7 +285,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_notif_badge_label = lv_label_create(ui_cmf_notif_badge);
     lv_obj_add_flag(ui_cmf_notif_badge_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_notif_badge_label, "3");
-    lv_obj_set_style_text_color(ui_cmf_notif_badge_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_notif_badge_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_notif_badge_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_notif_badge_label);
     lv_obj_set_width(ui_cmf_notif_badge, 68);
     lv_obj_set_height(ui_cmf_notif_badge, 42);
@@ -311,6 +305,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_pos(ui_cmf_notif_c1, 16, 88);
     ui_cmf_notif_c1_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_notif_c1_ico, &ui_img_cmf_notif_c1_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_notif_c1_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_notif_c1_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_c1_ico, 26);
     lv_obj_set_height(ui_cmf_notif_c1_ico, 26);
     lv_obj_set_pos(ui_cmf_notif_c1_ico, 32, 104);
@@ -318,7 +314,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_notif_c1_meta, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_notif_c1_meta, "Alex - 2m");
     lv_obj_set_style_text_color(ui_cmf_notif_c1_meta, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_notif_c1_meta, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_notif_c1_meta, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_notif_c1_meta, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_notif_c1_meta, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_c1_meta, 290);
@@ -328,7 +324,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_notif_c1_title, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_notif_c1_title, "Lunch at 12?");
     lv_obj_set_style_text_color(ui_cmf_notif_c1_title, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_notif_c1_title, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_notif_c1_title, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_notif_c1_title, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_notif_c1_title, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_c1_title, 340);
@@ -338,7 +334,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_notif_c1_body, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_notif_c1_body, "Meet at lobby...");
     lv_obj_set_style_text_color(ui_cmf_notif_c1_body, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_notif_c1_body, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_notif_c1_body, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_notif_c1_body, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_notif_c1_body, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_c1_body, 340);
@@ -358,6 +354,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_pos(ui_cmf_notif_c2, 16, 234);
     ui_cmf_notif_c2_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_notif_c2_ico, &ui_img_cmf_notif_c2_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_notif_c2_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_notif_c2_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_c2_ico, 26);
     lv_obj_set_height(ui_cmf_notif_c2_ico, 26);
     lv_obj_set_pos(ui_cmf_notif_c2_ico, 32, 250);
@@ -365,7 +363,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_notif_c2_meta, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_notif_c2_meta, "Work - 18m");
     lv_obj_set_style_text_color(ui_cmf_notif_c2_meta, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_notif_c2_meta, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_notif_c2_meta, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_notif_c2_meta, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_notif_c2_meta, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_c2_meta, 290);
@@ -375,7 +373,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_notif_c2_title, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_notif_c2_title, "Design Review");
     lv_obj_set_style_text_color(ui_cmf_notif_c2_title, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_notif_c2_title, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_notif_c2_title, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_notif_c2_title, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_notif_c2_title, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_c2_title, 340);
@@ -385,7 +383,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_notif_c2_body, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_notif_c2_body, "Slides ready");
     lv_obj_set_style_text_color(ui_cmf_notif_c2_body, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_notif_c2_body, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_notif_c2_body, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_notif_c2_body, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_notif_c2_body, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_notif_c2_body, 340);
@@ -402,7 +400,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_notif_clear_label = lv_label_create(ui_cmf_notif_clear);
     lv_obj_add_flag(ui_cmf_notif_clear_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_notif_clear_label, "CLEAR ALL");
-    lv_obj_set_style_text_color(ui_cmf_notif_clear_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_notif_clear_label, lv_color_hex(0xFF453A), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_notif_clear_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_notif_clear_label);
     lv_obj_set_width(ui_cmf_notif_clear, 378);
     lv_obj_set_height(ui_cmf_notif_clear, 82);
@@ -415,7 +414,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_cc_batt, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_cc_batt, "88% CHG");
     lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0x30D158), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_cc_batt, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_cc_batt, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_cc_batt, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_cc_batt, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_cc_batt, 160);
@@ -423,11 +422,15 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_pos(ui_cmf_cc_batt, 24, 28);
     ui_cmf_cc_wifi_ind = lv_img_create(parent);
     lv_img_set_src(ui_cmf_cc_wifi_ind, &ui_img_cmf_cc_wifi_ind);
+    lv_obj_set_style_img_recolor(ui_cmf_cc_wifi_ind, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_cc_wifi_ind, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_cc_wifi_ind, 26);
     lv_obj_set_height(ui_cmf_cc_wifi_ind, 26);
     lv_obj_set_pos(ui_cmf_cc_wifi_ind, 316, 28);
     ui_cmf_cc_bt_ind = lv_img_create(parent);
     lv_img_set_src(ui_cmf_cc_bt_ind, &ui_img_cmf_cc_bt_ind);
+    lv_obj_set_style_img_recolor(ui_cmf_cc_bt_ind, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_cc_bt_ind, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_cc_bt_ind, 26);
     lv_obj_set_height(ui_cmf_cc_bt_ind, 26);
     lv_obj_set_pos(ui_cmf_cc_bt_ind, 354, 28);
@@ -440,7 +443,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_cc_wifi_label = lv_label_create(ui_cmf_cc_wifi);
     lv_obj_add_flag(ui_cmf_cc_wifi_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_cc_wifi_label, "Wi-Fi");
-    lv_obj_set_style_text_color(ui_cmf_cc_wifi_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_cc_wifi_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_cc_wifi_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_cc_wifi_label);
     lv_obj_set_width(ui_cmf_cc_wifi, 184);
     lv_obj_set_height(ui_cmf_cc_wifi, 92);
@@ -454,7 +458,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_cc_bt_label = lv_label_create(ui_cmf_cc_bt);
     lv_obj_add_flag(ui_cmf_cc_bt_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_cc_bt_label, "Bluetooth");
-    lv_obj_set_style_text_color(ui_cmf_cc_bt_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_cc_bt_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_cc_bt_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_cc_bt_label);
     lv_obj_set_width(ui_cmf_cc_bt, 184);
     lv_obj_set_height(ui_cmf_cc_bt, 92);
@@ -468,7 +473,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_cc_dnd_label = lv_label_create(ui_cmf_cc_dnd);
     lv_obj_add_flag(ui_cmf_cc_dnd_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_cc_dnd_label, "DND");
-    lv_obj_set_style_text_color(ui_cmf_cc_dnd_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_cc_dnd_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_cc_dnd_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_cc_dnd_label);
     lv_obj_set_width(ui_cmf_cc_dnd, 184);
     lv_obj_set_height(ui_cmf_cc_dnd, 92);
@@ -482,7 +488,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_cc_raise_label = lv_label_create(ui_cmf_cc_raise);
     lv_obj_add_flag(ui_cmf_cc_raise_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_cc_raise_label, "Raise");
-    lv_obj_set_style_text_color(ui_cmf_cc_raise_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_cc_raise_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_cc_raise_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_cc_raise_label);
     lv_obj_set_width(ui_cmf_cc_raise, 184);
     lv_obj_set_height(ui_cmf_cc_raise, 92);
@@ -496,7 +503,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_cc_limit_label = lv_label_create(ui_cmf_cc_limit);
     lv_obj_add_flag(ui_cmf_cc_limit_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_cc_limit_label, "80% Limit");
-    lv_obj_set_style_text_color(ui_cmf_cc_limit_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_cc_limit_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_cc_limit_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_cc_limit_label);
     lv_obj_set_width(ui_cmf_cc_limit, 184);
     lv_obj_set_height(ui_cmf_cc_limit, 92);
@@ -510,7 +518,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_cc_settings_label = lv_label_create(ui_cmf_cc_settings);
     lv_obj_add_flag(ui_cmf_cc_settings_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_cc_settings_label, "Settings");
-    lv_obj_set_style_text_color(ui_cmf_cc_settings_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_cc_settings_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_cc_settings_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_cc_settings_label);
     lv_obj_set_width(ui_cmf_cc_settings, 184);
     lv_obj_set_height(ui_cmf_cc_settings, 92);
@@ -520,8 +529,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     ui_cmf_cc_bright = lv_slider_create(parent);
     lv_slider_set_range(ui_cmf_cc_bright, 10, 100);
     lv_slider_set_value(ui_cmf_cc_bright, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(ui_cmf_cc_bright, lv_color_hex(0x000000), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(ui_cmf_cc_bright, lv_color_hex(0x000000), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_cmf_cc_bright, lv_color_hex(0x1E1E22), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(ui_cmf_cc_bright, lv_color_hex(0xFF4F00), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(ui_cmf_cc_bright, lv_color_hex(0xFFFFFF), LV_PART_KNOB);
     lv_obj_set_width(ui_cmf_cc_bright, 378);
     lv_obj_set_height(ui_cmf_cc_bright, 80);
@@ -555,6 +564,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_pos(ui_cmf_utl_sw, 16, 84);
     ui_cmf_utl_sw_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_utl_sw_ico, &ui_img_cmf_utl_sw_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_utl_sw_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_utl_sw_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_utl_sw_ico, 40);
     lv_obj_set_height(ui_cmf_utl_sw_ico, 40);
     lv_obj_set_pos(ui_cmf_utl_sw_ico, 88, 102);
@@ -582,6 +593,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_pos(ui_cmf_utl_tm, 210, 84);
     ui_cmf_utl_tm_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_utl_tm_ico, &ui_img_cmf_utl_tm_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_utl_tm_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_utl_tm_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_utl_tm_ico, 40);
     lv_obj_set_height(ui_cmf_utl_tm_ico, 40);
     lv_obj_set_pos(ui_cmf_utl_tm_ico, 282, 102);
@@ -636,7 +649,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_utl_prev_label = lv_label_create(ui_cmf_utl_prev);
     lv_obj_add_flag(ui_cmf_utl_prev_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_utl_prev_label, "<<");
-    lv_obj_set_style_text_color(ui_cmf_utl_prev_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_utl_prev_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_utl_prev_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_utl_prev_label);
     lv_obj_set_width(ui_cmf_utl_prev, 102);
     lv_obj_set_height(ui_cmf_utl_prev, 88);
@@ -650,7 +664,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_utl_play_label = lv_label_create(ui_cmf_utl_play);
     lv_obj_add_flag(ui_cmf_utl_play_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_utl_play_label, "PLAY");
-    lv_obj_set_style_text_color(ui_cmf_utl_play_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_utl_play_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_utl_play_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_utl_play_label);
     lv_obj_set_width(ui_cmf_utl_play, 102);
     lv_obj_set_height(ui_cmf_utl_play, 88);
@@ -664,7 +679,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_utl_next_label = lv_label_create(ui_cmf_utl_next);
     lv_obj_add_flag(ui_cmf_utl_next_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_utl_next_label, ">>");
-    lv_obj_set_style_text_color(ui_cmf_utl_next_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_utl_next_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_utl_next_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_utl_next_label);
     lv_obj_set_width(ui_cmf_utl_next, 102);
     lv_obj_set_height(ui_cmf_utl_next, 88);
@@ -735,7 +751,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_act_dist_val, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_act_dist_val, "6.2 km");
     lv_obj_set_style_text_color(ui_cmf_act_dist_val, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_act_dist_val, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_act_dist_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_act_dist_val, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_act_dist_val, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_act_dist_val, 156);
@@ -745,7 +761,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_act_dist_lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_act_dist_lbl, "Distance");
     lv_obj_set_style_text_color(ui_cmf_act_dist_lbl, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_act_dist_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_act_dist_lbl, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_act_dist_lbl, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_act_dist_lbl, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_act_dist_lbl, 156);
@@ -767,7 +783,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_act_burn_val, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_act_burn_val, "340 kcal");
     lv_obj_set_style_text_color(ui_cmf_act_burn_val, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_act_burn_val, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_act_burn_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_act_burn_val, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_act_burn_val, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_act_burn_val, 156);
@@ -777,7 +793,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_act_burn_lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_act_burn_lbl, "Burn");
     lv_obj_set_style_text_color(ui_cmf_act_burn_lbl, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_act_burn_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_act_burn_lbl, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_act_burn_lbl, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_act_burn_lbl, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_act_burn_lbl, 156);
@@ -794,7 +810,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_act_motion_btn_label = lv_label_create(ui_cmf_act_motion_btn);
     lv_obj_add_flag(ui_cmf_act_motion_btn_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_act_motion_btn_label, "Motion Level");
-    lv_obj_set_style_text_color(ui_cmf_act_motion_btn_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_act_motion_btn_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_act_motion_btn_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_act_motion_btn_label);
     lv_obj_set_width(ui_cmf_act_motion_btn, 378);
     lv_obj_set_height(ui_cmf_act_motion_btn, 82);
@@ -932,7 +949,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_vm_rec_btn_label = lv_label_create(ui_cmf_vm_rec_btn);
     lv_obj_add_flag(ui_cmf_vm_rec_btn_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_vm_rec_btn_label, "REC");
-    lv_obj_set_style_text_color(ui_cmf_vm_rec_btn_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_vm_rec_btn_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_vm_rec_btn_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_vm_rec_btn_label);
     lv_obj_set_width(ui_cmf_vm_rec_btn, 100);
     lv_obj_set_height(ui_cmf_vm_rec_btn, 100);
@@ -953,7 +971,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_vm_name, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_vm_name, "Memo 01");
     lv_obj_set_style_text_color(ui_cmf_vm_name, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_vm_name, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_vm_name, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_vm_name, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_vm_name, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_vm_name, 220);
@@ -963,7 +981,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_vm_dur, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_vm_dur, "0:24");
     lv_obj_set_style_text_color(ui_cmf_vm_dur, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_vm_dur, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_vm_dur, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_vm_dur, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_vm_dur, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_vm_dur, 140);
@@ -978,7 +996,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_vm_play_btn_label = lv_label_create(ui_cmf_vm_play_btn);
     lv_obj_add_flag(ui_cmf_vm_play_btn_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_vm_play_btn_label, "PLAY");
-    lv_obj_set_style_text_color(ui_cmf_vm_play_btn_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_vm_play_btn_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_vm_play_btn_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_vm_play_btn_label);
     lv_obj_set_width(ui_cmf_vm_play_btn, 86);
     lv_obj_set_height(ui_cmf_vm_play_btn, 80);
@@ -1014,7 +1033,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_hl_bpm_val, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_hl_bpm_val, "74");
     lv_obj_set_style_text_color(ui_cmf_hl_bpm_val, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_hl_bpm_val, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_hl_bpm_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_hl_bpm_val, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_hl_bpm_val, &ui_font_montserrat_48, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_hl_bpm_val, 92);
@@ -1024,7 +1043,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_hl_bpm_unit, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_hl_bpm_unit, "BPM");
     lv_obj_set_style_text_color(ui_cmf_hl_bpm_unit, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_hl_bpm_unit, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_hl_bpm_unit, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_hl_bpm_unit, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_hl_bpm_unit, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_hl_bpm_unit, 80);
@@ -1032,6 +1051,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_pos(ui_cmf_hl_bpm_unit, 116, 36);
     ui_cmf_hl_hr_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_hl_hr_ico, &ui_img_cmf_hl_hr_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_hl_hr_ico, lv_color_hex(0xFF4F00), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_hl_hr_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_hl_hr_ico, 36);
     lv_obj_set_height(ui_cmf_hl_hr_ico, 36);
     lv_obj_set_pos(ui_cmf_hl_hr_ico, 332, 96);
@@ -1116,7 +1137,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_hl_hr_sub, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_hl_hr_sub, "Normal - 2m ago");
     lv_obj_set_style_text_color(ui_cmf_hl_hr_sub, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_hl_hr_sub, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_hl_hr_sub, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_hl_hr_sub, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_hl_hr_sub, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_hl_hr_sub, 320);
@@ -1138,7 +1159,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_hl_spo2_lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_hl_spo2_lbl, "SpO2");
     lv_obj_set_style_text_color(ui_cmf_hl_spo2_lbl, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_hl_spo2_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_hl_spo2_lbl, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_hl_spo2_lbl, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_hl_spo2_lbl, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_hl_spo2_lbl, 86);
@@ -1148,7 +1169,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_hl_spo2_val, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_hl_spo2_val, "98%");
     lv_obj_set_style_text_color(ui_cmf_hl_spo2_val, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_hl_spo2_val, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_hl_spo2_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_hl_spo2_val, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_hl_spo2_val, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_hl_spo2_val, 110);
@@ -1169,7 +1190,7 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_hl_spo2_st, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_hl_spo2_st, "Good");
     lv_obj_set_style_text_color(ui_cmf_hl_spo2_st, lv_color_hex(0x30D158), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_hl_spo2_st, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_hl_spo2_st, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_hl_spo2_st, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_hl_spo2_st, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_hl_spo2_st, 84);
@@ -1184,7 +1205,8 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_t *ui_cmf_hl_measure_label = lv_label_create(ui_cmf_hl_measure);
     lv_obj_add_flag(ui_cmf_hl_measure_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_hl_measure_label, "Measure");
-    lv_obj_set_style_text_color(ui_cmf_hl_measure_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_hl_measure_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_hl_measure_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_hl_measure_label);
     lv_obj_set_width(ui_cmf_hl_measure, 378);
     lv_obj_set_height(ui_cmf_hl_measure, 86);
@@ -1194,9 +1216,6 @@ void ui_scr_cmfpro_main_screen_init(void) {
     lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, 1, 1, LV_ANIM_OFF);
     lv_obj_add_event_cb(ui_scr_cmfpro_main_tileview, ui_tileview_scroll_cb_scr_cmfpro_main, LV_EVENT_SCROLL_END, NULL);
     lv_obj_add_event_cb(ui_scr_cmfpro_main_tileview, ui_tileview_scroll_cb_scr_cmfpro_main, LV_EVENT_SCROLL_BEGIN, NULL);
-
-    lv_obj_add_event_cb(ui_scr_cmfpro_main_tileview, ui_home_wallpaper_scroll_cb_scr_cmfpro_main, LV_EVENT_SCROLL, NULL);
-    lv_obj_add_event_cb(ui_scr_cmfpro_main_tileview, ui_home_wallpaper_scroll_cb_scr_cmfpro_main, LV_EVENT_SCROLL_END, NULL);
 
 }
 
@@ -1249,7 +1268,8 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_t *ui_cmf_set_back_label = lv_label_create(ui_cmf_set_back);
     lv_obj_add_flag(ui_cmf_set_back_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_set_back_label, "<-");
-    lv_obj_set_style_text_color(ui_cmf_set_back_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_set_back_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_set_back_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_set_back_label);
     lv_obj_set_width(ui_cmf_set_back, 80);
     lv_obj_set_height(ui_cmf_set_back, 64);
@@ -1260,7 +1280,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_hdr, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_hdr, "SETTINGS");
     lv_obj_set_style_text_color(ui_cmf_set_hdr, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_hdr, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_hdr, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_hdr, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_hdr, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_hdr, 280);
@@ -1270,7 +1290,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_s1, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_s1, "CONNECTIVITY");
     lv_obj_set_style_text_color(ui_cmf_set_s1, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_s1, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_s1, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_s1, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_s1, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_s1, 370);
@@ -1293,6 +1313,8 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_add_event_cb(ui_cmf_set_wifi_row, ui_event_cmf_set_wifi_row, LV_EVENT_CLICKED, NULL);
     ui_cmf_set_wifi_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_set_wifi_ico, &ui_img_cmf_set_wifi_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_set_wifi_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_set_wifi_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_wifi_ico, 32);
     lv_obj_set_height(ui_cmf_set_wifi_ico, 32);
     lv_obj_set_pos(ui_cmf_set_wifi_ico, 34, 166);
@@ -1300,7 +1322,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_wifi_t, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_wifi_t, "Wi-Fi");
     lv_obj_set_style_text_color(ui_cmf_set_wifi_t, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_wifi_t, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_wifi_t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_wifi_t, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_wifi_t, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_wifi_t, 260);
@@ -1310,7 +1332,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_wifi_v, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_wifi_v, "Home_5G");
     lv_obj_set_style_text_color(ui_cmf_set_wifi_v, lv_color_hex(0xFF4F00), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_wifi_v, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_wifi_v, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_wifi_v, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_wifi_v, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_wifi_v, 260);
@@ -1330,6 +1352,8 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_set_pos(ui_cmf_set_bt_row, 16, 236);
     ui_cmf_set_bt_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_set_bt_ico, &ui_img_cmf_set_bt_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_set_bt_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_set_bt_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_bt_ico, 32);
     lv_obj_set_height(ui_cmf_set_bt_ico, 32);
     lv_obj_set_pos(ui_cmf_set_bt_ico, 34, 264);
@@ -1337,7 +1361,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_bt_t, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_bt_t, "Bluetooth");
     lv_obj_set_style_text_color(ui_cmf_set_bt_t, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_bt_t, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_bt_t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_bt_t, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_bt_t, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_bt_t, 260);
@@ -1347,7 +1371,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_bt_v, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_bt_v, "Connected");
     lv_obj_set_style_text_color(ui_cmf_set_bt_v, lv_color_hex(0x30D158), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_bt_v, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_bt_v, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_bt_v, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_bt_v, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_bt_v, 260);
@@ -1357,7 +1381,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_s2, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_s2, "DISPLAY & SOUND");
     lv_obj_set_style_text_color(ui_cmf_set_s2, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_s2, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_s2, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_s2, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_s2, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_s2, 370);
@@ -1377,6 +1401,8 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_set_pos(ui_cmf_set_disp_row, 16, 376);
     ui_cmf_set_disp_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_set_disp_ico, &ui_img_cmf_set_disp_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_set_disp_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_set_disp_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_disp_ico, 32);
     lv_obj_set_height(ui_cmf_set_disp_ico, 32);
     lv_obj_set_pos(ui_cmf_set_disp_ico, 34, 404);
@@ -1384,7 +1410,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_disp_t, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_disp_t, "Brightness");
     lv_obj_set_style_text_color(ui_cmf_set_disp_t, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_disp_t, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_disp_t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_disp_t, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_disp_t, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_disp_t, 260);
@@ -1394,7 +1420,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_disp_v, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_disp_v, "80% - 15s timeout");
     lv_obj_set_style_text_color(ui_cmf_set_disp_v, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_disp_v, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_disp_v, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_disp_v, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_disp_v, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_disp_v, 260);
@@ -1417,6 +1443,8 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_add_event_cb(ui_cmf_set_alarm_row, ui_event_cmf_set_alarm_row, LV_EVENT_CLICKED, NULL);
     ui_cmf_set_alarm_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_set_alarm_ico, &ui_img_cmf_set_alarm_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_set_alarm_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_set_alarm_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_alarm_ico, 32);
     lv_obj_set_height(ui_cmf_set_alarm_ico, 32);
     lv_obj_set_pos(ui_cmf_set_alarm_ico, 34, 502);
@@ -1424,7 +1452,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_alarm_t, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_alarm_t, "Alarm");
     lv_obj_set_style_text_color(ui_cmf_set_alarm_t, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_alarm_t, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_alarm_t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_alarm_t, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_alarm_t, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_alarm_t, 260);
@@ -1434,7 +1462,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_alarm_v, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_alarm_v, "06:30 Active");
     lv_obj_set_style_text_color(ui_cmf_set_alarm_v, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_alarm_v, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_alarm_v, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_alarm_v, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_alarm_v, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_alarm_v, 260);
@@ -1457,6 +1485,8 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_add_event_cb(ui_cmf_set_about_row, ui_event_cmf_set_about_row, LV_EVENT_CLICKED, NULL);
     ui_cmf_set_about_ico = lv_img_create(parent);
     lv_img_set_src(ui_cmf_set_about_ico, &ui_img_cmf_set_about_ico);
+    lv_obj_set_style_img_recolor(ui_cmf_set_about_ico, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_img_recolor_opa(ui_cmf_set_about_ico, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_about_ico, 32);
     lv_obj_set_height(ui_cmf_set_about_ico, 32);
     lv_obj_set_pos(ui_cmf_set_about_ico, 34, 600);
@@ -1464,7 +1494,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_about_t, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_about_t, "About & Power");
     lv_obj_set_style_text_color(ui_cmf_set_about_t, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_about_t, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_about_t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_about_t, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_about_t, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_about_t, 260);
@@ -1474,7 +1504,7 @@ void ui_scr_cmfpro_settings_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_set_about_v, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_set_about_v, "v1.0.0 - Built by HK");
     lv_obj_set_style_text_color(ui_cmf_set_about_v, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_set_about_v, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_set_about_v, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_set_about_v, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_set_about_v, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_set_about_v, 260);
@@ -1518,7 +1548,8 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_t *ui_cmf_abt_back_label = lv_label_create(ui_cmf_abt_back);
     lv_obj_add_flag(ui_cmf_abt_back_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_abt_back_label, "<-");
-    lv_obj_set_style_text_color(ui_cmf_abt_back_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_abt_back_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_abt_back_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_abt_back_label);
     lv_obj_set_width(ui_cmf_abt_back, 80);
     lv_obj_set_height(ui_cmf_abt_back, 64);
@@ -1529,7 +1560,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_hdr, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_hdr, "ABOUT");
     lv_obj_set_style_text_color(ui_cmf_abt_hdr, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_hdr, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_hdr, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_hdr, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_hdr, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_hdr, 280);
@@ -1551,7 +1582,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_os, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_os, "CMF Watch OS");
     lv_obj_set_style_text_color(ui_cmf_abt_os, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_os, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_os, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_os, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_os, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_os, 280);
@@ -1561,7 +1592,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_ver, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_ver, "v1.0.0");
     lv_obj_set_style_text_color(ui_cmf_abt_ver, lv_color_hex(0xFF4F00), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_ver, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_ver, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_ver, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_ver, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_ver, 110);
@@ -1571,7 +1602,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_hk, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_hk, "Built by HK");
     lv_obj_set_style_text_color(ui_cmf_abt_hk, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_hk, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_hk, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_hk, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_hk, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_hk, 186);
@@ -1593,7 +1624,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_mcu_k, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_mcu_k, "MCU");
     lv_obj_set_style_text_color(ui_cmf_abt_mcu_k, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_mcu_k, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_mcu_k, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_mcu_k, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_mcu_k, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_mcu_k, 120);
@@ -1603,7 +1634,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_mcu_v, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_mcu_v, "ESP32-S3");
     lv_obj_set_style_text_color(ui_cmf_abt_mcu_v, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_mcu_v, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_mcu_v, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_mcu_v, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_mcu_v, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_mcu_v, 196);
@@ -1613,7 +1644,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_mem_k, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_mem_k, "Memory");
     lv_obj_set_style_text_color(ui_cmf_abt_mem_k, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_mem_k, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_mem_k, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_mem_k, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_mem_k, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_mem_k, 120);
@@ -1623,7 +1654,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_mem_v, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_mem_v, "16MB / 8MB");
     lv_obj_set_style_text_color(ui_cmf_abt_mem_v, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_mem_v, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_mem_v, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_mem_v, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_mem_v, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_mem_v, 196);
@@ -1633,7 +1664,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_ram_k, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_ram_k, "Free RAM");
     lv_obj_set_style_text_color(ui_cmf_abt_ram_k, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_ram_k, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_ram_k, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_ram_k, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_ram_k, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_ram_k, 130);
@@ -1643,7 +1674,7 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_abt_ram_v, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_abt_ram_v, "214 KB");
     lv_obj_set_style_text_color(ui_cmf_abt_ram_v, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_abt_ram_v, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_abt_ram_v, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_abt_ram_v, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_abt_ram_v, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_abt_ram_v, 196);
@@ -1658,7 +1689,8 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_t *ui_cmf_abt_reboot_label = lv_label_create(ui_cmf_abt_reboot);
     lv_obj_add_flag(ui_cmf_abt_reboot_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_abt_reboot_label, "Reboot");
-    lv_obj_set_style_text_color(ui_cmf_abt_reboot_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_abt_reboot_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_abt_reboot_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_abt_reboot_label);
     lv_obj_set_width(ui_cmf_abt_reboot, 184);
     lv_obj_set_height(ui_cmf_abt_reboot, 82);
@@ -1672,7 +1704,8 @@ void ui_scr_cmfpro_about_screen_init(void) {
     lv_obj_t *ui_cmf_abt_sleep_label = lv_label_create(ui_cmf_abt_sleep);
     lv_obj_add_flag(ui_cmf_abt_sleep_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_abt_sleep_label, "Sleep");
-    lv_obj_set_style_text_color(ui_cmf_abt_sleep_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_abt_sleep_label, lv_color_hex(0xFF453A), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_abt_sleep_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_abt_sleep_label);
     lv_obj_set_width(ui_cmf_abt_sleep, 184);
     lv_obj_set_height(ui_cmf_abt_sleep, 82);
@@ -1711,7 +1744,8 @@ void ui_scr_cmfpro_alarm_screen_init(void) {
     lv_obj_t *ui_cmf_alm_back_label = lv_label_create(ui_cmf_alm_back);
     lv_obj_add_flag(ui_cmf_alm_back_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_alm_back_label, "<-");
-    lv_obj_set_style_text_color(ui_cmf_alm_back_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_alm_back_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_alm_back_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_alm_back_label);
     lv_obj_set_width(ui_cmf_alm_back, 80);
     lv_obj_set_height(ui_cmf_alm_back, 64);
@@ -1722,7 +1756,7 @@ void ui_scr_cmfpro_alarm_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_alm_hdr, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_alm_hdr, "ALARM");
     lv_obj_set_style_text_color(ui_cmf_alm_hdr, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_alm_hdr, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_alm_hdr, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_alm_hdr, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_alm_hdr, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_alm_hdr, 280);
@@ -1744,7 +1778,7 @@ void ui_scr_cmfpro_alarm_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_alm_t1, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_alm_t1, "06:30");
     lv_obj_set_style_text_color(ui_cmf_alm_t1, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_alm_t1, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_alm_t1, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_alm_t1, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_alm_t1, &ui_font_montserrat_48, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_alm_t1, 160);
@@ -1754,7 +1788,7 @@ void ui_scr_cmfpro_alarm_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_alm_d1, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_alm_d1, "Mon - Fri");
     lv_obj_set_style_text_color(ui_cmf_alm_d1, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_alm_d1, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_alm_d1, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_alm_d1, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_alm_d1, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_alm_d1, 180);
@@ -1784,7 +1818,7 @@ void ui_scr_cmfpro_alarm_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_alm_t2, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_alm_t2, "08:00");
     lv_obj_set_style_text_color(ui_cmf_alm_t2, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_alm_t2, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_alm_t2, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_alm_t2, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_alm_t2, &ui_font_montserrat_48, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_alm_t2, 160);
@@ -1794,7 +1828,7 @@ void ui_scr_cmfpro_alarm_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_alm_d2, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_alm_d2, "Sat, Sun");
     lv_obj_set_style_text_color(ui_cmf_alm_d2, lv_color_hex(0x525258), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_alm_d2, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_alm_d2, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_alm_d2, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_alm_d2, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_alm_d2, 180);
@@ -1816,7 +1850,8 @@ void ui_scr_cmfpro_alarm_screen_init(void) {
     lv_obj_t *ui_cmf_alm_add_label = lv_label_create(ui_cmf_alm_add);
     lv_obj_add_flag(ui_cmf_alm_add_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_alm_add_label, "+ Add Alarm");
-    lv_obj_set_style_text_color(ui_cmf_alm_add_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_alm_add_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_alm_add_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_alm_add_label);
     lv_obj_set_width(ui_cmf_alm_add, 378);
     lv_obj_set_height(ui_cmf_alm_add, 84);
@@ -1848,7 +1883,8 @@ void ui_scr_cmfpro_keyboard_screen_init(void) {
     lv_obj_t *ui_cmf_kb_back_label = lv_label_create(ui_cmf_kb_back);
     lv_obj_add_flag(ui_cmf_kb_back_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_cmf_kb_back_label, "<-");
-    lv_obj_set_style_text_color(ui_cmf_kb_back_label, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_text_color(ui_cmf_kb_back_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_cmf_kb_back_label, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_center(ui_cmf_kb_back_label);
     lv_obj_set_width(ui_cmf_kb_back, 80);
     lv_obj_set_height(ui_cmf_kb_back, 60);
@@ -1859,7 +1895,7 @@ void ui_scr_cmfpro_keyboard_screen_init(void) {
     lv_obj_clear_flag(ui_cmf_kb_hdr, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_cmf_kb_hdr, "PASSWORD");
     lv_obj_set_style_text_color(ui_cmf_kb_hdr, lv_color_hex(0x8E8E93), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_cmf_kb_hdr, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_cmf_kb_hdr, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_cmf_kb_hdr, 0, LV_PART_MAIN);
     lv_obj_set_style_text_font(ui_cmf_kb_hdr, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_cmf_kb_hdr, 280);
@@ -1929,29 +1965,6 @@ void ui_tileview_control_dismiss_cb_scr_cmfpro_main(lv_event_t * e) {
                 lv_obj_set_tile_id(tv, 1, 1, LV_ANIM_ON);
             }
         }
-    }
-}
-
-void ui_home_wallpaper_scroll_cb_scr_cmfpro_main(lv_event_t * e) {
-    if (!ui_scr_cmfpro_main_home_wallpaper) return;
-    lv_obj_t *tv = lv_event_get_target(e);
-    lv_coord_t tv_w = lv_obj_get_width(tv);
-    lv_coord_t tv_h = lv_obj_get_height(tv);
-    if (tv_w <= 0 || tv_h <= 0) return;
-    lv_coord_t sx = lv_obj_get_scroll_x(tv);
-    lv_coord_t sy = lv_obj_get_scroll_y(tv);
-    lv_coord_t dx = abs(sx - (1 * tv_w));
-    lv_coord_t dy = abs(sy - (1 * tv_h));
-    int32_t dist_pct = (dx * 100) / tv_w + (dy * 100) / tv_h;
-    if (dist_pct >= 100 || (lv_event_get_code(e) == LV_EVENT_SCROLL_END && dist_pct > 10)) {
-        lv_obj_add_flag(ui_scr_cmfpro_main_home_wallpaper, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_img_opa(ui_scr_cmfpro_main_home_wallpaper, 0, LV_PART_MAIN);
-    } else {
-        int32_t opa = 255 - ((dist_pct * 255) / 100);
-        if (opa < 0) opa = 0;
-        if (opa > 255) opa = 255;
-        lv_obj_clear_flag(ui_scr_cmfpro_main_home_wallpaper, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_img_opa(ui_scr_cmfpro_main_home_wallpaper, (lv_opa_t)opa, LV_PART_MAIN);
     }
 }
 

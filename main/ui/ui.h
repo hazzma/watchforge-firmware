@@ -19,7 +19,6 @@ LV_FONT_DECLARE(ui_font_montserrat_48);
 
 
 // Image Asset declarations
-LV_IMG_DECLARE(ui_koloro_1716820713807);
 LV_IMG_DECLARE(ui_img_cmf_pill_steps_ico);
 LV_IMG_DECLARE(ui_img_cmf_pill_batt_ico);
 LV_IMG_DECLARE(ui_img_cmf_notif_c1_ico);
@@ -45,7 +44,6 @@ void _ui_screen_delete(lv_obj_t ** target);
 void ui_event_cmf_cc_settings(lv_event_t * e);
 void ui_tileview_control_gesture_cb_scr_cmfpro_main(lv_event_t * e);
 void ui_tileview_control_dismiss_cb_scr_cmfpro_main(lv_event_t * e);
-void ui_home_wallpaper_scroll_cb_scr_cmfpro_main(lv_event_t * e);
 void ui_tileview_scroll_cb_scr_cmfpro_main(lv_event_t * e);
 void ui_event_cmf_set_back(lv_event_t * e);
 void ui_event_cmf_set_wifi_row(lv_event_t * e);
@@ -64,7 +62,6 @@ void ui_event_scr_cmfpro_keyboard_screen(lv_event_t * e);
 extern lv_obj_t *ui_scr_cmfpro_main;
 void ui_scr_cmfpro_main_screen_init(void);
 extern lv_obj_t *ui_scr_cmfpro_main_tileview;
-extern lv_obj_t *ui_scr_cmfpro_main_home_wallpaper;
 extern lv_obj_t *ui_scr_cmfpro_main_tile_1_1;
 extern lv_obj_t *ui_scr_cmfpro_main_tile_1_0;
 extern lv_obj_t *ui_scr_cmfpro_main_tile_1_2;
