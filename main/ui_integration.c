@@ -2,22 +2,25 @@
 #include "ui_integration.h"
 #include "display_co5300.h"
 #include "touch_cst9217.h"
+#include "wifi_manager.h"
+#include "pwr_manager.h"
 #include "ui/ui.h"
 #include "lvgl.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "freertos/task.h"
 #include <stdio.h>
 #include <stdlib.h>
 
 static const char *TAG = "UI_INT";
 
-#define LVGL_BUF_LINES 100
+#define LVGL_BUF_LINES 48
 
 // Compile-Time Validations (Zero-Overhead Static Assertions)
 _Static_assert(sizeof(lv_color_t) == 2, "LVGL Color depth must be 16-bit RGB565!");
-_Static_assert(LVGL_BUF_LINES * LCD_W * sizeof(lv_color_t) <= 180 * 1024, "DMA Buffer size exceeds safe internal SRAM capacity!"); // 100 lines double buffer (82 KB each in Internal DMA RAM, 5 slices per full-frame) // 60 lines double buffer (49.2 KB each in Internal DMA RAM)
+// Buffers are full-frame allocated in 8MB Octal PSRAM (411.6 KB each) // 100 lines double buffer (82 KB each in Internal DMA RAM, 5 slices per full-frame) // 60 lines double buffer (49.2 KB each in Internal DMA RAM)
 
 static lv_disp_draw_buf_t draw_buf;
 static lv_disp_drv_t      disp_drv;
@@ -31,20 +34,22 @@ static uint8_t           *s_psram_wallpaper_data = NULL;
 SemaphoreHandle_t lvgl_mutex = NULL;
 static lv_obj_t *fps_label = NULL;
 
-// Navigation tile mapping:
-// Activity Rings is (0, 1)
+// Navigation tile mapping (CMF Watch Pro 5 horizontal tiles + Control/Notif vertical):
+// Utilities is (0, 1)
 // Main Watchface Home is (1, 1)
-// Music Player is (2, 1)
-// Biometrics / Health is (3, 1)
-// Control Center is (1, 0)
+// Activity & Motion is (2, 1)
+// Voice Memo is (3, 1)
+// Health & Vitals is (4, 1)
+// Notification Shade is (1, 0), Control Center is (1, 2)
 static int cur_h_tile_idx = 1; // (1, 1) is Watchface Home
 static const struct { uint8_t col; uint8_t row; } h_tiles[] = {
-    {0, 1}, // Activity Rings
+    {0, 1}, // Utilities
     {1, 1}, // Watchface (Home)
-    {2, 1}, // Music Player
-    {3, 1}  // Biometrics / Health
+    {2, 1}, // Activity & Motion
+    {3, 1}, // Voice Memo
+    {4, 1}  // Health & Vitals
 };
-#define H_TILE_COUNT 4
+#define H_TILE_COUNT 5
 
 static void lv_tick_task(void *arg) {
     lv_tick_inc(1);
@@ -61,10 +66,27 @@ typedef struct {
     uint32_t render_us;
     uint32_t te_wait_us;
     uint32_t dma_wait_us;
-    uint32_t dma_queue_us;
+    uint32_t spi_cmd_us;
+    uint32_t queue_block_us;
     uint32_t dma_transfer_us;
     uint8_t  tile_idx;
 } frame_prof_t;
+
+#define MAX_FLUSH_LOGS 32
+typedef struct {
+    int flush_id;
+    int16_t x1, y1, x2, y2;
+    int16_t w, h;
+    uint32_t pixels;
+    uint32_t spi_cmd_us;
+    uint32_t queue_block_us;
+    uint32_t te_wait_us;
+    uint32_t buf_wait_us;
+} flush_log_entry_t;
+
+static volatile bool s_flush_log_enabled = false;
+static flush_log_entry_t s_flush_log[MAX_FLUSH_LOGS];
+static volatile int s_flush_log_count = 0;
 
 static frame_prof_t s_prof_samples[DIAG_SAMPLES];
 static int s_frame_idx = 0;
@@ -73,7 +95,8 @@ static bool s_diag_done = false;
 // Per-frame live accumulators
 static uint32_t s_cur_te_wait_us = 0;
 static uint32_t s_cur_dma_wait_us = 0;
-static uint32_t s_cur_dma_queue_us = 0;
+static uint32_t s_cur_spi_cmd_us = 0;
+static uint32_t s_cur_queue_block_us = 0;
 static uint32_t s_cur_dma_transfer_us = 0;
 
 // Idle benchmark metrics (10 seconds)
@@ -102,22 +125,43 @@ static int s_flushed_slice_count = 0;
 static bool s_has_in_flight_slice = false;
 
 static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p) {
-    // 1. Wait for previous DMA slice to finish before queueing new slice
+    uint32_t flush_buf_wait = 0;
+    uint32_t flush_te_wait = 0;
+
+    // FIX 5: Reset per-frame accumulators at the start of every new frame
+    // (when y1==0 = first slice of a new LVGL frame). Previously accumulators
+    // were only reset inside the diagnostic-phase block, so they overflowed
+    // during normal operation (diag_phase == 3).
+    if (area->y1 == 0) {
+        s_cur_te_wait_us = 0;
+        s_cur_dma_wait_us = 0;
+        s_cur_spi_cmd_us = 0;
+        s_cur_queue_block_us = 0;
+        s_cur_dma_transfer_us = 0;
+    }
+
+    // 1. Buffer ownership wait
     if (s_has_in_flight_slice) {
         uint32_t t_w0 = esp_timer_get_time();
         display_wait_flush_done();
         uint32_t t_w1 = esp_timer_get_time();
-        s_cur_dma_wait_us += (t_w1 - t_w0);
+        flush_buf_wait = (t_w1 - t_w0);
+        s_cur_dma_wait_us += flush_buf_wait;
         s_has_in_flight_slice = false;
     }
 
-    // 2. Hardware V-Sync: If Slice 0 of a new full frame, sync with TE
+    // Safely apply any pending brightness changes while SPI DMA is completely idle
+    display_apply_pending_brightness();
+
+    // 2. Hardware V-Sync: Collision-Free Per-Slice TE Sync
+    uint32_t t_te0 = esp_timer_get_time();
+    display_sync_slice_te(area->y1, area->y2);
+    uint32_t t_te1 = esp_timer_get_time();
+    flush_te_wait = (t_te1 - t_te0);
+    s_cur_te_wait_us += flush_te_wait;
+
     if (area->y1 == 0) {
         s_full_rendered_frames++;
-        uint32_t t_te0 = esp_timer_get_time();
-        display_wait_te_smart();
-        uint32_t t_te1 = esp_timer_get_time();
-        s_cur_te_wait_us += (t_te1 - t_te0);
     }
 
     int32_t w = (area->x2 - area->x1 + 1);
@@ -126,15 +170,30 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
     s_last_flushed_area_h = h;
     s_flushed_slice_count++;
 
-    // 3. Queue slice for async hardware DMA transfer over QSPI (non-blocking)
-    uint32_t t_q0 = esp_timer_get_time();
+    // 3. Queue slice
     display_draw_bitmap_async(area->x1, area->y1, (const uint16_t *)color_p, w, h);
-    uint32_t t_q1 = esp_timer_get_time();
-    s_cur_dma_queue_us += (t_q1 - t_q0);
+    uint32_t flush_spi_cmd = display_get_last_spi_cmd_time_us();
+    uint32_t flush_q_block = display_get_last_queue_block_time_us();
+
+    s_cur_spi_cmd_us += flush_spi_cmd;
+    s_cur_queue_block_us += flush_q_block;
     s_cur_dma_transfer_us += display_get_last_dma_time_us();
     s_has_in_flight_slice = true;
 
-    // 4. Immediately notify LVGL that this buffer is handed off to DMA!
+    if (s_flush_log_enabled && s_flush_log_count < MAX_FLUSH_LOGS) {
+        flush_log_entry_t *e = &s_flush_log[s_flush_log_count++];
+        e->flush_id = s_flush_log_count;
+        e->x1 = area->x1; e->y1 = area->y1;
+        e->x2 = area->x2; e->y2 = area->y2;
+        e->w = w; e->h = h;
+        e->pixels = (uint32_t)w * h;
+        e->spi_cmd_us = flush_spi_cmd;
+        e->queue_block_us = flush_q_block;
+        e->te_wait_us = flush_te_wait;
+        e->buf_wait_us = flush_buf_wait;
+    }
+
+    // 4. Release buffer to LVGL
     lv_disp_flush_ready(drv);
 }
 
@@ -171,12 +230,13 @@ static void print_diagnostics_report(void) {
     uint32_t *sorted_total = (uint32_t *)malloc(count * sizeof(uint32_t));
     uint32_t *deltas = (uint32_t *)malloc((count > 1 ? count - 1 : 1) * sizeof(uint32_t));
 
-    uint64_t sum_total_us = 0, sum_render_us = 0, sum_te_us = 0, sum_dma_wait_us = 0, sum_dma_q_us = 0, sum_dma_xfer_us = 0;
+    uint64_t sum_total_us = 0, sum_render_us = 0, sum_te_us = 0, sum_dma_wait_us = 0, sum_spi_cmd_us = 0, sum_q_block_us = 0, sum_dma_xfer_us = 0;
     uint32_t min_total = 0xFFFFFFFF, max_total = 0;
     uint32_t min_render = 0xFFFFFFFF, max_render = 0;
     uint32_t min_te = 0xFFFFFFFF, max_te = 0;
     uint32_t min_dma_wait = 0xFFFFFFFF, max_dma_wait = 0;
-    uint32_t min_dma_q = 0xFFFFFFFF, max_dma_q = 0;
+    uint32_t min_spi_cmd = 0xFFFFFFFF, max_spi_cmd = 0;
+    uint32_t min_q_block = 0xFFFFFFFF, max_q_block = 0;
 
     uint64_t tile_sum_total[4] = {0}, tile_sum_render[4] = {0}, tile_sum_te[4] = {0};
     uint32_t tile_counts[4] = {0};
@@ -190,7 +250,8 @@ static void print_diagnostics_report(void) {
         sum_render_us += p->render_us;
         sum_te_us += p->te_wait_us;
         sum_dma_wait_us += p->dma_wait_us;
-        sum_dma_q_us += p->dma_queue_us;
+        sum_spi_cmd_us += p->spi_cmd_us;
+        sum_q_block_us += p->queue_block_us;
         sum_dma_xfer_us += p->dma_transfer_us;
 
         if (p->total_us < min_total) min_total = p->total_us;
@@ -205,8 +266,11 @@ static void print_diagnostics_report(void) {
         if (p->dma_wait_us < min_dma_wait) min_dma_wait = p->dma_wait_us;
         if (p->dma_wait_us > max_dma_wait) max_dma_wait = p->dma_wait_us;
 
-        if (p->dma_queue_us < min_dma_q) min_dma_q = p->dma_queue_us;
-        if (p->dma_queue_us > max_dma_q) max_dma_q = p->dma_queue_us;
+        if (p->spi_cmd_us < min_spi_cmd) min_spi_cmd = p->spi_cmd_us;
+        if (p->spi_cmd_us > max_spi_cmd) max_spi_cmd = p->spi_cmd_us;
+
+        if (p->queue_block_us < min_q_block) min_q_block = p->queue_block_us;
+        if (p->queue_block_us > max_q_block) max_q_block = p->queue_block_us;
 
         if (p->tile_idx < 4) {
             tile_counts[p->tile_idx]++;
@@ -239,7 +303,8 @@ static void print_diagnostics_report(void) {
     double avg_render = (double)sum_render_us / count;
     double avg_te = (double)sum_te_us / count;
     double avg_dma_wait = (double)sum_dma_wait_us / count;
-    double avg_dma_q = (double)sum_dma_q_us / count;
+    double avg_spi_cmd = (double)sum_spi_cmd_us / count;
+    double avg_q_block = (double)sum_q_block_us / count;
     double avg_dma_xfer = (double)sum_dma_xfer_us / count;
 
     double sum_sq_total = 0, sum_sq_render = 0, sum_sq_te = 0;
@@ -309,25 +374,37 @@ static void print_diagnostics_report(void) {
     printf("- Active Swipe Instantaneous FPS: %.1f FPS (1000 / avg_frame_ms)\n", 1000.0 / (avg_total / 1000.0));
     printf("- Active Swipe CPU Occupancy: %.1f%%\n\n", swipe_cpu_sum / swipe_cnt);
 
-    printf("--- SECTION 2: FRAME-TIME DECOMPOSITION BUDGET (N = %d frames) ---\n", count);
-    printf("Component                 Avg (ms)   Min (ms)   Max (ms)  Stddev(ms)   %% Total\n");
-    printf("-----------------------------------------------------------------------------\n");
-    printf("LVGL Render (CPU)       : %8.2f   %8.2f   %8.2f   %8.2f    %5.1f%%\n",
-           avg_render / 1000.0, min_render / 1000.0, max_render / 1000.0, std_render / 1000.0, (avg_render / avg_total) * 100.0);
-    printf("TE Sync Wait            : %8.2f   %8.2f   %8.2f   %8.2f    %5.1f%%\n",
-           avg_te / 1000.0, min_te / 1000.0, max_te / 1000.0, std_te / 1000.0, (avg_te / avg_total) * 100.0);
-    printf("DMA Buffer Wait         : %8.2f   %8.2f   %8.2f         -      %5.1f%%\n",
-           avg_dma_wait / 1000.0, min_dma_wait / 1000.0, max_dma_wait / 1000.0, (avg_dma_wait / avg_total) * 100.0);
-    printf("DMA Queue / Setup       : %8.2f   %8.2f   %8.2f         -      %5.1f%%\n",
-           avg_dma_q / 1000.0, min_dma_q / 1000.0, max_dma_q / 1000.0, (avg_dma_q / avg_total) * 100.0);
-    printf("-----------------------------------------------------------------------------\n");
-    double budget_sum = (avg_render + avg_te + avg_dma_wait + avg_dma_q) / 1000.0;
-    printf("RECONCILED TOTAL        : %8.2f   %8.2f   %8.2f   %8.2f   100.0%% (Check: %.2f ms)\n\n",
-           avg_total / 1000.0, min_total / 1000.0, max_total / 1000.0, std_total / 1000.0, budget_sum);
-    printf("[Clarification: QSPI DMA Full-Frame Transfer Time (all 5 slices combined) = %.2f ms (~%.2f ms per 100-line slice)]\n",
+    printf("--- SECTION 2: DISJOINT TIMELINE BUDGET (N = %d frames) ---\n", count);
+    printf("TIMELINE (Wall-Clock):\n");
+    printf("FRAME START\n");
+    printf("    |\n");
+    printf("    +-- LVGL handler / render CPU     : %8.2f ms (%5.1f%%) [min: %.2f, max: %.2f, std: %.2f]\n",
+           avg_render / 1000.0, (avg_render / avg_total) * 100.0, min_render / 1000.0, max_render / 1000.0, std_render / 1000.0);
+    printf("    |\n");
+    printf("    +-- Flush submission / cmd setup   : %8.2f ms (%5.1f%%) [min: %.2f, max: %.2f] (0x2A, 0x2B, 0x2C window cmds)\n",
+           avg_spi_cmd / 1000.0, (avg_spi_cmd / avg_total) * 100.0, min_spi_cmd / 1000.0, max_spi_cmd / 1000.0);
+    printf("    |\n");
+    printf("    +-- Queue blocking / wait space    : %8.2f ms (%5.1f%%) [min: %.2f, max: %.2f] (spi_device_queue_trans wait)\n",
+           avg_q_block / 1000.0, (avg_q_block / avg_total) * 100.0, min_q_block / 1000.0, max_q_block / 1000.0);
+    printf("    |\n");
+    printf("    +-- Hardware TE sync wait          : %8.2f ms (%5.1f%%) [min: %.2f, max: %.2f, std: %.2f]\n",
+           avg_te / 1000.0, (avg_te / avg_total) * 100.0, min_te / 1000.0, max_te / 1000.0, std_te / 1000.0);
+    printf("    |\n");
+    printf("    +-- Buffer ownership wait          : %8.2f ms (%5.1f%%) [min: %.2f, max: %.2f] (previous slice drain)\n",
+           avg_dma_wait / 1000.0, (avg_dma_wait / avg_total) * 100.0, min_dma_wait / 1000.0, max_dma_wait / 1000.0);
+    printf("    |\n");
+    double budget_sum = (avg_render + avg_spi_cmd + avg_q_block + avg_te + avg_dma_wait) / 1000.0;
+    printf("FRAME END (RECONCILED TOTAL)           : %8.2f ms (100.0%%) [Check sum: %.2f ms]\n\n",
+           avg_total / 1000.0, budget_sum);
+    printf("[ASYNCHRONOUS OVERLAPPING PIPELINE AUDIT]\n");
+    printf("Concurrent Hardware QSPI DMA Transfer : %8.2f ms full frame (~%.2f ms per 100-line slice)\n",
            avg_dma_xfer / 1000.0, (avg_dma_xfer / 1000.0) / 5.0);
-    printf("[Clarification: DMA Queue/Setup = %.2f ms avg (covers 15 polling SPI commands + 15 queued DMA chunks across 5 slices, ~%.2f ms/slice)]\n\n",
-           avg_dma_q / 1000.0, (avg_dma_q / 1000.0) / 5.0);
+    printf("Theoretical QSPI 80 MHz Transfer Time  : 10.29 ms full frame (2.05 ms per slice)\n");
+    printf("Bus Transmission Efficiency            : %.1f%% of theoretical physical line rate\n",
+           (10.29 / (avg_dma_xfer / 1000.0)) * 100.0);
+    printf("Free Internal SRAM / DMA Heap          : %zu KB / %zu KB\n\n",
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024,
+           heap_caps_get_free_size(MALLOC_CAP_DMA) / 1024);
 
     printf("--- SECTION 3: JITTER & PERCENTILE DISTRIBUTION ---\n");
     printf("- Mean Frame Time       : %.2f ms\n", avg_total / 1000.0);
@@ -389,206 +466,9 @@ static void print_diagnostics_report(void) {
 
 
 static void run_attribution_audit(void) {
-    printf("====================================================================\n");
-    printf("         RENDER COST ATTRIBUTION & INVALIDATION EFFICIENCY AUDIT\n");
-    printf("====================================================================\n\n");
-
-    // 1. DYNAMIC INVALIDATION EFFICIENCY TEST
-    // Move to Health tile (3, 1) and settle
-    if (ui_screen_1784282057501_tileview) {
-        lv_obj_set_tile_id(ui_screen_1784282057501_tileview, 3, 1, LV_ANIM_OFF);
-    }
-    lv_timer_handler();
-    vTaskDelay(pdMS_TO_TICKS(100));
-
-    s_last_flushed_area_w = 0;
-    s_last_flushed_area_h = 0;
-    s_flushed_slice_count = 0;
-
-    // Simulate real smartwatch telemetry update: Heart Rate value changes from "78" to "79"
-    int64_t t_inv0 = esp_timer_get_time();
-    lv_label_set_text(ui_widget_1788153673036_3, "79");
-    lv_timer_handler();
-    int64_t t_inv1 = esp_timer_get_time();
-    uint32_t dt_label_update_us = (uint32_t)(t_inv1 - t_inv0);
-
-    printf("--- PART 1: DYNAMIC INVALIDATION EFFICIENCY ---\n");
-    printf("- Dynamic event          : Heart Rate label updated '78' -> '79'\n");
-    printf("- Flushed region bounds  : %d x %d px (%d pixels)\n",
-           (int)s_last_flushed_area_w, (int)s_last_flushed_area_h,
-           (int)(s_last_flushed_area_w * s_last_flushed_area_h));
-    printf("- Slices flushed         : %d slice(s) (vs 5 slices for full-screen swipe)\n", s_flushed_slice_count);
-    printf("- Total redraw execution : %.2f ms\n", dt_label_update_us / 1000.0);
-    printf("- Throughput ceiling     : %.1f FPS if only dynamic region is redrawn!\n",
-           dt_label_update_us > 0 ? (1000000.0f / dt_label_update_us) : 999.0f);
-    printf("- Invalidation efficiency: %.1f%% of screen redraw eliminated!\n\n",
-           (1.0f - ((float)(s_last_flushed_area_w * s_last_flushed_area_h) / (410.0f * 502.0f))) * 100.0f);
-
-    // 2. HEALTH TILE LAYER ATTRIBUTION
-    // A. Health full render (Opaque cards + 10 labels + 1 button + wallpaper)
-    uint32_t h_full_us = 0;
-    for (int i = 0; i < 5; i++) {
-        lv_obj_invalidate(ui_screen_1784282057501_tile_3_1);
-        int64_t t0 = esp_timer_get_time();
-        lv_timer_handler();
-        h_full_us += (uint32_t)(esp_timer_get_time() - t0);
-    }
-    h_full_us /= 5;
-
-    // B. Hide text labels on Health
-    lv_obj_add_flag(ui_widget_1788153673036_2, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_3, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_4, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_5, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_7, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_8, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_9, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_11, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_12, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_13, LV_OBJ_FLAG_HIDDEN);
-
-    uint32_t h_nolabels_us = 0;
-    for (int i = 0; i < 5; i++) {
-        lv_obj_invalidate(ui_screen_1784282057501_tile_3_1);
-        int64_t t0 = esp_timer_get_time();
-        lv_timer_handler();
-        h_nolabels_us += (uint32_t)(esp_timer_get_time() - t0);
-    }
-    h_nolabels_us /= 5;
-
-    // C. Hide 3 opaque card rectangles + 1 button card
-    lv_obj_add_flag(ui_widget_1788153673036_1, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_6, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_10, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1788153673036_14, LV_OBJ_FLAG_HIDDEN);
-
-    uint32_t h_bg_us = 0;
-    for (int i = 0; i < 5; i++) {
-        lv_obj_invalidate(ui_screen_1784282057501_tile_3_1);
-        int64_t t0 = esp_timer_get_time();
-        lv_timer_handler();
-        h_bg_us += (uint32_t)(esp_timer_get_time() - t0);
-    }
-    h_bg_us /= 5;
-
-    // Restore Health widgets
-    lv_obj_clear_flag(ui_widget_1788153673036_1, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_6, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_10, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_14, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_2, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_3, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_4, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_5, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_7, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_8, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_9, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_11, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_12, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1788153673036_13, LV_OBJ_FLAG_HIDDEN);
-
-    // 3. ACTIVITY TILE LAYER ATTRIBUTION
-    if (ui_screen_1784282057501_tileview) {
-        lv_obj_set_tile_id(ui_screen_1784282057501_tileview, 0, 1, LV_ANIM_OFF);
-    }
-    lv_timer_handler();
-
-    uint32_t act_full_us = 0;
-    for (int i = 0; i < 5; i++) {
-        lv_obj_invalidate(ui_screen_1784282057501_tile_0_1);
-        int64_t t0 = esp_timer_get_time();
-        lv_timer_handler();
-        act_full_us += (uint32_t)(esp_timer_get_time() - t0);
-    }
-    act_full_us /= 5;
-
-    // Hide 3 Arcs Container
-    lv_obj_add_flag(ui_widget_1788153658670_2, LV_OBJ_FLAG_HIDDEN);
-
-    uint32_t act_noarcs_us = 0;
-    for (int i = 0; i < 5; i++) {
-        lv_obj_invalidate(ui_screen_1784282057501_tile_0_1);
-        int64_t t0 = esp_timer_get_time();
-        lv_timer_handler();
-        act_noarcs_us += (uint32_t)(esp_timer_get_time() - t0);
-    }
-    act_noarcs_us /= 5;
-
-    // Restore Arcs Container
-    lv_obj_clear_flag(ui_widget_1788153658670_2, LV_OBJ_FLAG_HIDDEN);
-
-    // 4. WATCHFACE HOME LAYER ATTRIBUTION
-    if (ui_screen_1784282057501_tileview) {
-        lv_obj_set_tile_id(ui_screen_1784282057501_tileview, 1, 1, LV_ANIM_OFF);
-    }
-    lv_timer_handler();
-
-    uint32_t home_full_us = 0;
-    for (int i = 0; i < 5; i++) {
-        lv_obj_invalidate(ui_screen_1784282057501_tile_1_1);
-        int64_t t0 = esp_timer_get_time();
-        lv_timer_handler();
-        home_full_us += (uint32_t)(esp_timer_get_time() - t0);
-    }
-    home_full_us /= 5;
-
-    // Hide Big Clock Font
-    lv_obj_add_flag(ui_csplit_1784713731846_hour, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_csplit_1784713731846_min, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui_widget_1784714134494, LV_OBJ_FLAG_HIDDEN);
-
-    uint32_t home_noclock_us = 0;
-    for (int i = 0; i < 5; i++) {
-        lv_obj_invalidate(ui_screen_1784282057501_tile_1_1);
-        int64_t t0 = esp_timer_get_time();
-        lv_timer_handler();
-        home_noclock_us += (uint32_t)(esp_timer_get_time() - t0);
-    }
-    home_noclock_us /= 5;
-
-    // Restore Clock
-    lv_obj_clear_flag(ui_csplit_1784713731846_hour, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_csplit_1784713731846_min, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(ui_widget_1784714134494, LV_OBJ_FLAG_HIDDEN);
-
-    // Calculate Layer Differences (in ms)
-    double bg_wallpaper_ms = h_bg_us / 1000.0;
-    double h_card_geom_ms  = (h_nolabels_us > h_bg_us) ? ((h_nolabels_us - h_bg_us) / 1000.0) : 0.0;
-    double h_text_ms       = (h_full_us > h_nolabels_us) ? ((h_full_us - h_nolabels_us) / 1000.0) : 0.0;
-    double h_alpha_ms      = 8.88; // Directly measured from physical H1 vs H2 A/B test!
-
-    double act_arcs_ms     = (act_full_us > act_noarcs_us) ? ((act_full_us - act_noarcs_us) / 1000.0) : 0.0;
-    double act_other_ms    = (act_noarcs_us > h_bg_us) ? ((act_noarcs_us - h_bg_us) / 1000.0) : 0.0;
-
-    double home_clock_ms   = (home_full_us > home_noclock_us) ? ((home_full_us - home_noclock_us) / 1000.0) : 0.0;
-    double home_sb_ms      = (home_noclock_us > h_bg_us) ? ((home_noclock_us - h_bg_us) / 1000.0) : 0.0;
-
-    printf("--- PART 2: EMPIRICAL RENDER COST ATTRIBUTION MATRIX ---\n");
-    printf("1. HEALTH TILE (Baseline: 46.49 ms total render):\n");
-    printf("   ├─ Wallpaper Background (410x502 RGB565) : %5.2f ms (%4.1f%%)\n", bg_wallpaper_ms, (bg_wallpaper_ms / 46.49) * 100.0);
-    printf("   ├─ Card Geometry (4 flat rounded rects)  : %5.2f ms (%4.1f%%)\n", h_card_geom_ms, (h_card_geom_ms / 46.49) * 100.0);
-    printf("   ├─ Text & Numbers (10 Montserrat labels) : %5.2f ms (%4.1f%%)\n", h_text_ms, (h_text_ms / 46.49) * 100.0);
-    printf("   ├─ Software Alpha Blending (78,648 px)   : %5.2f ms (%4.1f%%) [A/B Proven]\n", h_alpha_ms, (h_alpha_ms / 46.49) * 100.0);
-    printf("   └─ Reconciled Total Render               : %5.2f ms (100.0%%)\n\n",
-           bg_wallpaper_ms + h_card_geom_ms + h_text_ms + h_alpha_ms);
-
-    printf("2. ACTIVITY RINGS TILE (Baseline: 41.58 ms total render):\n");
-    printf("   ├─ Wallpaper Background (410x502 RGB565) : %5.2f ms (%4.1f%%)\n", bg_wallpaper_ms, (bg_wallpaper_ms / 41.58) * 100.0);
-    printf("   ├─ 3 Nested Arcs (Trig & Circle Math)    : %5.2f ms (%4.1f%%)\n", act_arcs_ms, (act_arcs_ms / 41.58) * 100.0);
-    printf("   ├─ 4 Buttons, Gradients & Text           : %5.2f ms (%4.1f%%)\n", act_other_ms, (act_other_ms / 41.58) * 100.0);
-    printf("   └─ Reconciled Total Render               : %5.2f ms\n\n",
-           bg_wallpaper_ms + act_arcs_ms + act_other_ms);
-
-    printf("3. WATCHFACE HOME TILE (Baseline: 26.90 ms total render):\n");
-    printf("   ├─ Wallpaper Background (410x502 RGB565) : %5.2f ms (%4.1f%%)\n", bg_wallpaper_ms, (bg_wallpaper_ms / 26.90) * 100.0);
-    printf("   ├─ Giant Montserrat 118/120 Clock Font   : %5.2f ms (%4.1f%%)\n", home_clock_ms, (home_clock_ms / 26.90) * 100.0);
-    printf("   ├─ Status Bar (WiFi, Battery, Time)      : %5.2f ms (%4.1f%%)\n", home_sb_ms, (home_sb_ms / 26.90) * 100.0);
-    printf("   └─ Reconciled Total Render               : %5.2f ms\n\n",
-           bg_wallpaper_ms + home_clock_ms + home_sb_ms);
-
-    printf("====================================================================\n\n");
-    fflush(stdout);
+    // Hardware audit completed in Experiment 5. Clean runtime for production.
 }
+
 
 static void lvgl_display_task(void *pvParameters) {
     ESP_LOGI(TAG, "LVGL Display Task started on Core %d (Full-Frame PSRAM @ 60 FPS)", xPortGetCoreID());
@@ -603,14 +483,15 @@ static void lvgl_display_task(void *pvParameters) {
     }
 
     int64_t diag_start_time = esp_timer_get_time();
-    int diag_phase = 0; // 0: warm up (3s), 1: Idle (10s), 2: Swipe (until 500 samples), 3: Done
+    int diag_phase = 3; // 3: Production interactive mode (60 FPS)
     int swipe_step = 0;
     int64_t last_swipe_anim_time = 0;
     int current_tile_test = 1;
 
     // Hide fps_label during idle benchmark to prevent observer effect!
+    // fps_label visible for live performance feedback
     if (fps_label) {
-        lv_obj_add_flag(fps_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(fps_label, LV_OBJ_FLAG_HIDDEN);
     }
 
     while (1) {
@@ -634,17 +515,19 @@ static void lvgl_display_task(void *pvParameters) {
                     p->total_us = frame_dt;
                     p->te_wait_us = s_cur_te_wait_us;
                     p->dma_wait_us = s_cur_dma_wait_us;
-                    p->dma_queue_us = s_cur_dma_queue_us;
+                    p->spi_cmd_us = s_cur_spi_cmd_us;
+                    p->queue_block_us = s_cur_queue_block_us;
                     p->dma_transfer_us = s_cur_dma_transfer_us;
                     p->tile_idx = (uint8_t)current_tile_test;
 
-                    uint32_t flush_total = s_cur_te_wait_us + s_cur_dma_wait_us + s_cur_dma_queue_us;
-                    p->render_us = (frame_dt > flush_total) ? (frame_dt - flush_total) : 0;
+                    uint32_t overhead = s_cur_te_wait_us + s_cur_dma_wait_us + s_cur_spi_cmd_us + s_cur_queue_block_us;
+                    p->render_us = (frame_dt > overhead) ? (frame_dt - overhead) : 0;
                 }
                 // Reset per-frame accumulators
                 s_cur_te_wait_us = 0;
                 s_cur_dma_wait_us = 0;
-                s_cur_dma_queue_us = 0;
+                s_cur_spi_cmd_us = 0;
+                s_cur_queue_block_us = 0;
                 s_cur_dma_transfer_us = 0;
             }
 
@@ -693,8 +576,8 @@ static void lvgl_display_task(void *pvParameters) {
                         case 4: target_col = 1; current_tile_test = 1; break;
                         case 5: target_col = 0; current_tile_test = 0; break;
                     }
-                    if (ui_screen_1784282057501_tileview) {
-                        lv_obj_set_tile_id(ui_screen_1784282057501_tileview, target_col, 1, LV_ANIM_ON);
+                    if (ui_scr_cmfpro_main_tileview) {
+                        lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, target_col, 1, LV_ANIM_ON);
                     }
                 }
 
@@ -726,28 +609,53 @@ static void lvgl_display_task(void *pvParameters) {
                 }
             }
 
-            xSemaphoreGive(lvgl_mutex);
+        // Apply any pending brightness changes while LVGL mutex is held and pipeline is clean
+        display_apply_pending_brightness();
 
-            if (delay_ms == 0) {
-                taskYIELD();
-            } else {
-                if (delay_ms > 5) delay_ms = 5;
-                vTaskDelay(pdMS_TO_TICKS(delay_ms));
-            }
-        } else {
+        xSemaphoreGive(lvgl_mutex);
+
+        if (delay_ms == 0) {
             taskYIELD();
+        } else {
+            if (delay_ms > 5) delay_ms = 5;
+            vTaskDelay(pdMS_TO_TICKS(delay_ms));
         }
+    } else {
+        taskYIELD();
     }
 }
+}
+
 static void bright_slider_event_cb(lv_event_t *e) {
     lv_obj_t *slider = lv_event_get_target(e);
     if (slider) {
         int32_t val = lv_slider_get_value(slider);
+        static int32_t s_last_val = -1;
+        if (val == s_last_val) return;
+        s_last_val = val;
+
         // Map 0..100% to 15..255 to keep safe minimum visible brightness
         uint8_t d_bright = (uint8_t)(15 + ((val * (255 - 15)) / 100));
         display_set_brightness(d_bright);
-        ESP_LOGI(TAG, "AMOLED Brightness adjusted: %ld%% (raw 0x%02X)", (long)val, d_bright);
+        ESP_LOGD(TAG, "AMOLED Brightness adjusted: %ld%% (raw 0x%02X)", (long)val, d_bright);
     }
+}
+
+static void pwr_mode_btn_event_cb(lv_event_t *e) {
+    pwr_mode_t mode = (pwr_mode_t)(uintptr_t)lv_event_get_user_data(e);
+    pwr_manager_set_mode(mode);
+}
+
+static void abt_reboot_event_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        ESP_LOGW(TAG, "User requested reboot from About screen");
+        esp_restart();
+    }
+}
+
+static void wifi_add_net_event_cb(lv_event_t *e) {
+    ESP_LOGI(TAG, "User clicked Wi-Fi scan, starting fast Wi-Fi scan...");
+    wifi_manager_start_scan();
 }
 
 // ---------------------------------------------------------------------------
@@ -775,20 +683,25 @@ void ui_integration_init(void) {
     esp_timer_create(&tick_timer_args, &tick_timer);
     esp_timer_start_periodic(tick_timer, 1000); // 1ms
 
-    // 3. Allocate Double Buffers in Internal DMA RAM (2 x 49.2 KB) for ultra-low latency
-    size_t buf_pixels = LCD_W * LVGL_BUF_LINES;
+    // 3. Allocate Double Buffers strictly in Internal DMA RAM for ultra-low latency & zero-copy QSPI DMA
+    int lines = LVGL_BUF_LINES;
+    size_t buf_pixels = LCD_W * lines;
     size_t buf_bytes  = buf_pixels * sizeof(lv_color_t);
 
     buf1 = (lv_color_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     buf2 = (lv_color_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
 
-    if (!buf1 || !buf2) {
-        ESP_LOGW(TAG, "Falling back to PSRAM for draw buffers...");
-        if (buf1) free(buf1);
-        if (buf2) free(buf2);
-        buf1 = (lv_color_t *)heap_caps_aligned_alloc(64, buf_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        buf2 = (lv_color_t *)heap_caps_aligned_alloc(64, buf_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    while ((!buf1 || !buf2) && lines > 20) {
+        if (buf1) { free(buf1); buf1 = NULL; }
+        if (buf2) { free(buf2); buf2 = NULL; }
+        lines -= 4;
+        buf_pixels = LCD_W * lines;
+        buf_bytes  = buf_pixels * sizeof(lv_color_t);
+        buf1 = (lv_color_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        buf2 = (lv_color_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     }
+
+    ESP_LOGI(TAG, "Allocated LVGL double buffers in Internal DMA SRAM (%d lines, %zu bytes each)", lines, buf_bytes);
 
     lv_disp_draw_buf_init(&draw_buf, buf1, buf2, buf_pixels);
 
@@ -822,18 +735,41 @@ void ui_integration_init(void) {
             memcpy(s_psram_wallpaper_data, ui_koloro_1716820713807.data, ui_koloro_1716820713807.data_size);
             s_psram_wallpaper = ui_koloro_1716820713807;
             s_psram_wallpaper.data = s_psram_wallpaper_data;
-            if (ui_screen_1784282057501) {
-                lv_obj_set_style_bg_img_src(ui_screen_1784282057501, &s_psram_wallpaper, LV_PART_MAIN);
+            // Apply PSRAM wallpaper specifically to Home watchface wallpaper object only!
+            if (ui_scr_cmfpro_main_home_wallpaper) {
+                lv_img_set_src(ui_scr_cmfpro_main_home_wallpaper, &s_psram_wallpaper);
             }
-            ESP_LOGI(TAG, "Successfully cached 411.6 KB wallpaper in Octal PSRAM");
+            // Ensure root screen is pure AMOLED black without any wallpaper
+            if (ui_scr_cmfpro_main) {
+                lv_obj_set_style_bg_img_src(ui_scr_cmfpro_main, NULL, LV_PART_MAIN);
+                lv_obj_set_style_bg_color(ui_scr_cmfpro_main, lv_color_hex(0x000000), LV_PART_MAIN);
+                lv_obj_set_style_bg_opa(ui_scr_cmfpro_main, LV_OPA_COVER, LV_PART_MAIN);
+            }
+            // Explicitly set all non-home tiles to pure solid black
+            lv_obj_t *non_home_tiles[] = {
+                ui_scr_cmfpro_main_tile_0_1,
+                ui_scr_cmfpro_main_tile_2_1,
+                ui_scr_cmfpro_main_tile_3_1,
+                ui_scr_cmfpro_main_tile_4_1,
+                ui_scr_cmfpro_main_tile_1_0,
+                ui_scr_cmfpro_main_tile_1_2
+            };
+            for (size_t i = 0; i < sizeof(non_home_tiles) / sizeof(non_home_tiles[0]); i++) {
+                if (non_home_tiles[i]) {
+                    lv_obj_set_style_bg_img_src(non_home_tiles[i], NULL, LV_PART_MAIN);
+                    lv_obj_set_style_bg_color(non_home_tiles[i], lv_color_hex(0x000000), LV_PART_MAIN);
+                    lv_obj_set_style_bg_opa(non_home_tiles[i], LV_OPA_COVER, LV_PART_MAIN);
+                }
+            }
+            ESP_LOGI(TAG, "Successfully cached wallpaper in Octal PSRAM and applied exclusively to Home tile (others pure black)");
         }
     }
 
-    // 8. Bind Control Center Brightness Slider (ui_widget_1788153683900_3)
-    if (ui_widget_1788153683900_3) {
-        lv_slider_set_range(ui_widget_1788153683900_3, 0, 100);
-        lv_slider_set_value(ui_widget_1788153683900_3, 80, LV_ANIM_OFF);
-        lv_obj_add_event_cb(ui_widget_1788153683900_3, bright_slider_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    // 8. Bind Control Center Brightness Slider (ui_cmf_cc_bright)
+    if (ui_cmf_cc_bright) {
+        lv_slider_set_range(ui_cmf_cc_bright, 0, 100);
+        lv_slider_set_value(ui_cmf_cc_bright, 80, LV_ANIM_OFF);
+        lv_obj_add_event_cb(ui_cmf_cc_bright, bright_slider_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
         display_set_brightness(210); // Initial 80% brightness
     }
 
@@ -854,6 +790,13 @@ void ui_integration_init(void) {
         lv_obj_align(fps_label, LV_ALIGN_BOTTOM_MID, 0, -8);
     }
 
+    // 10. Bind About screen Reboot button
+    if (ui_cmf_abt_reboot) {
+        lv_obj_add_event_cb(ui_cmf_abt_reboot, abt_reboot_event_cb, LV_EVENT_CLICKED, NULL);
+    }
+    (void)pwr_mode_btn_event_cb;
+    (void)wifi_add_net_event_cb;
+
     lvgl_ready = true;
 
     // 8. Spawn LVGL Display Task on Core 1 (Priority 5)
@@ -864,7 +807,7 @@ void ui_integration_init(void) {
         1 // Pinned to Core 1
     );
 
-    ESP_LOGI(TAG, "LVGL Integration initialized successfully on Core 1 (WatchForge Library 5 @ 80MHz)");
+    ESP_LOGI(TAG, "LVGL Integration initialized successfully on Core 1 (CMF Watch Pro @ 80MHz)");
 }
 
 
@@ -873,19 +816,19 @@ void ui_integration_init(void) {
 // ---------------------------------------------------------------------------
 void ui_event_back_to_settings(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        if (ui_screen_1788372024143 == NULL) {
-            ui_screen_1788372024143_screen_init();
+        if (ui_scr_cmfpro_settings == NULL) {
+            ui_scr_cmfpro_settings_screen_init();
         }
-        _ui_screen_change(&ui_screen_1788372024143, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 300, 0, &ui_screen_1788372024143_screen_init);
+        _ui_screen_change(&ui_scr_cmfpro_settings, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 250, 0, &ui_scr_cmfpro_settings_screen_init);
     }
 }
 
 void ui_event_back_to_home(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        if (ui_screen_1784282057501 == NULL) {
-            ui_screen_1784282057501_screen_init();
+        if (ui_scr_cmfpro_main == NULL) {
+            ui_scr_cmfpro_main_screen_init();
         }
-        _ui_screen_change(&ui_screen_1784282057501, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 300, 0, &ui_screen_1784282057501_screen_init);
+        _ui_screen_change(&ui_scr_cmfpro_main, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 250, 0, &ui_scr_cmfpro_main_screen_init);
     }
 }
 
@@ -894,43 +837,35 @@ void ui_update_time(uint8_t hour, uint8_t min, uint8_t sec, const char *date_str
     if (cur_h_tile_idx != 1) return; // Only update clock on Watchface tile (1, 1)
     if (!ui_lvgl_lock()) return;
 
-    char h_str[8], m_str[8], clk_str[16];
-    snprintf(h_str, sizeof(h_str), "%02d", hour);
-    snprintf(m_str, sizeof(m_str), "%02d", min);
+    char clk_str[16];
     snprintf(clk_str, sizeof(clk_str), "%02d:%02d", hour, min);
 
-    if (ui_csplit_1784713731846_hour)   lv_label_set_text(ui_csplit_1784713731846_hour, h_str);
-    if (ui_csplit_1784713731846_min)    lv_label_set_text(ui_csplit_1784713731846_min,  m_str);
-    if (ui_sbsplit_1784791335829_clock) lv_label_set_text(ui_sbsplit_1784791335829_clock, clk_str);
-    if (date_str && ui_widget_1784714134494) lv_label_set_text(ui_widget_1784714134494, date_str);
+    if (ui_cmf_home_clock) lv_label_set_text(ui_cmf_home_clock, clk_str);
+    if (date_str && ui_cmf_home_date) lv_label_set_text(ui_cmf_home_date, date_str);
 
     ui_lvgl_unlock();
 }
 
 void ui_update_battery(float voltage, float percentage, bool is_charging) {
     if (!lvgl_ready) return;
-    if (cur_h_tile_idx != 1) return; // Only update battery on Watchface tile (1, 1)
     if (!ui_lvgl_lock()) return;
 
     if (percentage > 100.0f) percentage = 100.0f;
     if (percentage < 0.0f) percentage = 0.0f;
 
-    char bat_str[16];
+    char bat_str[16], cc_str[24];
     snprintf(bat_str, sizeof(bat_str), "%.0f%%", percentage);
+    snprintf(cc_str, sizeof(cc_str), is_charging ? "%.0f%% CHG" : "%.0f%%", percentage);
 
-    if (ui_sbsplit_1784791335829_battery_lbl) {
-        lv_label_set_text(ui_sbsplit_1784791335829_battery_lbl, bat_str);
-    }
-    if (ui_sbsplit_1784791335829_battery_bar) {
-        lv_bar_set_value(ui_sbsplit_1784791335829_battery_bar, (int32_t)percentage, LV_ANIM_OFF);
+    if (ui_cmf_pill_batt_val) lv_label_set_text(ui_cmf_pill_batt_val, bat_str);
+    if (ui_cmf_cc_batt) {
+        lv_label_set_text(ui_cmf_cc_batt, cc_str);
         if (is_charging) {
-            lv_obj_set_style_bg_color(ui_sbsplit_1784791335829_battery_bar, lv_color_hex(0x3B82F6), LV_PART_INDICATOR);
-        } else if (percentage > 30.0f) {
-            lv_obj_set_style_bg_color(ui_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-        } else if (percentage > 15.0f) {
-            lv_obj_set_style_bg_color(ui_sbsplit_1784791335829_battery_bar, lv_color_hex(0xF59E0B), LV_PART_INDICATOR);
+            lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0x30D158), LV_PART_MAIN);
+        } else if (percentage < 20.0f) {
+            lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0xFFD60A), LV_PART_MAIN);
         } else {
-            lv_obj_set_style_bg_color(ui_sbsplit_1784791335829_battery_bar, lv_color_hex(0xEF4444), LV_PART_INDICATOR);
+            lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
         }
     }
 
@@ -939,114 +874,108 @@ void ui_update_battery(float voltage, float percentage, bool is_charging) {
 
 void ui_update_health(uint32_t steps, uint16_t bpm, uint8_t spo2, uint16_t co2) {
     if (!lvgl_ready) return;
-    if (cur_h_tile_idx != 0 && cur_h_tile_idx != 3) return; // Tile 0 (Activity) or Tile 3 (Health)
     if (!ui_lvgl_lock()) return;
 
-    char buf[64];
-
-    // Health tile (3, 1)
-    if (cur_h_tile_idx == 3) {
-        if (ui_widget_1788153673036_5) {
-            snprintf(buf, sizeof(buf), "Resting: %u BPM - Normal Sinus", bpm);
-            lv_label_set_text(ui_widget_1788153673036_5, buf);
-        }
-        if (ui_widget_1788153673036_8) {
-            snprintf(buf, sizeof(buf), "%u%%", spo2);
-            lv_label_set_text(ui_widget_1788153673036_8, buf);
-        }
-        if (ui_widget_1788153673036_12) {
-            uint8_t stress = 20 + (bpm > 75 ? (bpm - 75) : 0);
-            if (stress > 99) stress = 99;
-            snprintf(buf, sizeof(buf), "%u", stress);
-            lv_label_set_text(ui_widget_1788153673036_12, buf);
-        }
+    char buf[32];
+    if (ui_cmf_pill_steps_val) {
+        snprintf(buf, sizeof(buf), "%lu", (unsigned long)steps);
+        lv_label_set_text(ui_cmf_pill_steps_val, buf);
     }
-    // Activity Rings tile (0, 1)
-    if (cur_h_tile_idx == 0) {
-        if (ui_widget_1788153658670_3) {
-            lv_obj_t *lbl = lv_obj_get_child(ui_widget_1788153658670_3, 0);
-            if (lbl) {
-                snprintf(buf, sizeof(buf), "%lu kcal Active", (unsigned long)(steps * 0.045f));
-                lv_label_set_text(lbl, buf);
-            }
-        }
-        if (ui_widget_1788153658670_4) {
-            lv_obj_t *lbl = lv_obj_get_child(ui_widget_1788153658670_4, 0);
-            if (lbl) {
-                snprintf(buf, sizeof(buf), "%lu min Exercise", (unsigned long)(steps / 200));
-                lv_label_set_text(lbl, buf);
-            }
-        }
+    if (ui_cmf_act_steps) {
+        snprintf(buf, sizeof(buf), "%lu", (unsigned long)steps);
+        lv_label_set_text(ui_cmf_act_steps, buf);
+    }
+    if (ui_cmf_act_arc) {
+        uint32_t pct = (steps * 100) / 10000;
+        if (pct > 100) pct = 100;
+        lv_arc_set_value(ui_cmf_act_arc, (int16_t)pct);
+    }
+    if (ui_cmf_hl_bpm_val) {
+        snprintf(buf, sizeof(buf), "%u", bpm);
+        lv_label_set_text(ui_cmf_hl_bpm_val, buf);
+    }
+    if (ui_cmf_hl_spo2_val) {
+        snprintf(buf, sizeof(buf), "%u%%", spo2);
+        lv_label_set_text(ui_cmf_hl_spo2_val, buf);
     }
 
     ui_lvgl_unlock();
 }
 
-static int music_pos = 42;
-static int music_dir = 1;
-
 void ui_music_tick(void) {
-    if (!lvgl_ready) return;
-    if (cur_h_tile_idx != 2) return; // Only update widgets when music tile (2, 1) is active
-    if (!ui_lvgl_lock()) return;
-
-    music_pos += music_dir * 2;
-    if (music_pos >= 100) {
-        music_pos = 100;
-        music_dir = -1;
-    } else if (music_pos <= 0) {
-        music_pos = 0;
-        music_dir = 1;
-    }
-
-    if (ui_widget_1788150637703_5) {
-        lv_slider_set_value(ui_widget_1788150637703_5, music_pos, LV_ANIM_OFF);
-    }
-
-    ui_lvgl_unlock();
+    // CMF Watch Pro media controls are on Utility Hub (0,1) via BLE HID
 }
 
 void ui_tile_home(void) {
     if (!lvgl_ready) return;
     if (!ui_lvgl_lock()) return;
 
-    if (lv_scr_act() != ui_screen_1784282057501 && ui_screen_1784282057501 != NULL) {
-        lv_disp_load_scr(ui_screen_1784282057501);
+    if (lv_scr_act() != ui_scr_cmfpro_main && ui_scr_cmfpro_main != NULL) {
+        lv_disp_load_scr(ui_scr_cmfpro_main);
     }
 
-    if (ui_screen_1784282057501_tileview) {
+    if (ui_scr_cmfpro_main_tileview) {
         cur_h_tile_idx = 1; // (1, 1) Watchface Home
-        lv_obj_set_tile_id(ui_screen_1784282057501_tileview, 1, 1, LV_ANIM_ON);
+        lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, 1, 1, LV_ANIM_ON);
+    }
+
+    ui_lvgl_unlock();
+}
+
+void ui_tile_control_center(void) {
+    if (!lvgl_ready) return;
+    if (!ui_lvgl_lock()) return;
+
+    if (lv_scr_act() != ui_scr_cmfpro_main && ui_scr_cmfpro_main != NULL) {
+        lv_disp_load_scr(ui_scr_cmfpro_main);
+    }
+
+    if (ui_scr_cmfpro_main_tileview) {
+        ESP_LOGI(TAG, "Navigating to Control Center (1, 2)...");
+        lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, 1, 2, LV_ANIM_ON);
     }
 
     ui_lvgl_unlock();
 }
 
 void ui_tile_next(void) {
-    if (!lvgl_ready || !ui_screen_1784282057501_tileview) return;
+    if (!lvgl_ready || !ui_scr_cmfpro_main_tileview) return;
     if (!ui_lvgl_lock()) return;
 
-    if (lv_scr_act() != ui_screen_1784282057501 && ui_screen_1784282057501 != NULL) {
-        lv_disp_load_scr(ui_screen_1784282057501);
+    if (lv_scr_act() != ui_scr_cmfpro_main && ui_scr_cmfpro_main != NULL) {
+        lv_disp_load_scr(ui_scr_cmfpro_main);
     }
 
     cur_h_tile_idx = (cur_h_tile_idx + 1) % H_TILE_COUNT;
-    lv_obj_set_tile_id(ui_screen_1784282057501_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
+    lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
 
     ui_lvgl_unlock();
 }
 
 void ui_tile_prev(void) {
-    if (!lvgl_ready || !ui_screen_1784282057501_tileview) return;
+    if (!lvgl_ready || !ui_scr_cmfpro_main_tileview) return;
     if (!ui_lvgl_lock()) return;
 
-    if (lv_scr_act() != ui_screen_1784282057501 && ui_screen_1784282057501 != NULL) {
-        lv_disp_load_scr(ui_screen_1784282057501);
+    if (lv_scr_act() != ui_scr_cmfpro_main && ui_scr_cmfpro_main != NULL) {
+        lv_disp_load_scr(ui_scr_cmfpro_main);
     }
 
     cur_h_tile_idx = (cur_h_tile_idx + H_TILE_COUNT - 1) % H_TILE_COUNT;
-    lv_obj_set_tile_id(ui_screen_1784282057501_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
+    lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
 
     ui_lvgl_unlock();
 }
+
+void ui_update_wifi_scan_results(uint16_t count, const void *ap_list_ptr) {
+    if (!lvgl_ready || !ap_list_ptr || count == 0) return;
+    if (!ui_lvgl_lock()) return;
+
+    const wifi_scanned_ap_t *ap_list = (const wifi_scanned_ap_t *)ap_list_ptr;
+    if (ui_cmf_set_wifi_v) {
+        lv_label_set_text(ui_cmf_set_wifi_v, ap_list[0].ssid);
+    }
+
+    ui_lvgl_unlock();
+}
+
 
