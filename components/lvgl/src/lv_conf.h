@@ -3,13 +3,17 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
+
+#define LV_ATTRIBUTE_FAST_MEM IRAM_ATTR
 
 #define LV_COLOR_DEPTH 16
 #define LV_COLOR_16_SWAP 1
 
-/* Route all LVGL widget & animation memory directly to 8MB Octal PSRAM */
+/* Route LVGL object/style/anim heap to PSRAM so Internal DMA SRAM holds large 80-line double buffers */
 #define LV_MEM_CUSTOM 1
+#define LV_MEM_SIZE (64U * 1024U)
 #if LV_MEM_CUSTOM
     #define LV_MEM_CUSTOM_INCLUDE "esp_heap_caps.h"
     #define LV_MEM_CUSTOM_ALLOC(size)        heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
@@ -21,8 +25,10 @@
 #define LV_INDEV_DEF_READ_PERIOD 5
 #define LV_IMG_CACHE_DEF_SIZE 16
 
-#define LV_USE_LOG 1
-#define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
+#define LV_USE_LOG 0
+#if LV_USE_LOG
+    #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
+#endif
 
 /* Montserrat Fonts */
 #define LV_FONT_MONTSERRAT_8 1

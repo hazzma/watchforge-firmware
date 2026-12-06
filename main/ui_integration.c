@@ -16,7 +16,7 @@
 
 static const char *TAG = "UI_INT";
 
-#define LVGL_BUF_LINES 100
+#define LVGL_BUF_LINES 80
 
 // Compile-Time Validations (Zero-Overhead Static Assertions)
 _Static_assert(sizeof(lv_color_t) == 2, "LVGL Color depth must be 16-bit RGB565!");
@@ -150,9 +150,11 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
     // Safely apply any pending brightness changes while SPI DMA is completely idle
     display_apply_pending_brightness();
 
-    // 2. Hardware V-Sync: Collision-Free Per-Slice TE Sync
+    // 2. Hardware V-Sync: Smart TE V-Blank Window on first slice
     uint32_t t_te0 = esp_timer_get_time();
-    display_sync_slice_te(area->y1, area->y2);
+    if (area->y1 == 0) {
+        display_wait_te_smart();
+    }
     uint32_t t_te1 = esp_timer_get_time();
     flush_te_wait = (t_te1 - t_te0);
     s_cur_te_wait_us += flush_te_wait;
@@ -480,7 +482,7 @@ static void lvgl_display_task(void *pvParameters) {
     }
 
     int64_t diag_start_time = esp_timer_get_time();
-    int diag_phase = 3; // 3: Production interactive mode (60 FPS)
+    int diag_phase = 3; // Interactive mode (0->1->2->3 runs 1-shot idle + auto-swipe benchmark)
     int swipe_step = 0;
     int64_t last_swipe_anim_time = 0;
     int current_tile_test = 1;
@@ -688,7 +690,7 @@ void ui_integration_init(void) {
     buf1 = (lv_color_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     buf2 = (lv_color_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
 
-    while ((!buf1 || !buf2) && lines > 20) {
+    while ((!buf1 || !buf2 || heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < (40 * 1024)) && lines > 20) {
         if (buf1) { free(buf1); buf1 = NULL; }
         if (buf2) { free(buf2); buf2 = NULL; }
         lines -= 4;
@@ -763,7 +765,7 @@ void ui_integration_init(void) {
         lv_obj_set_style_text_font(fps_label, &lv_font_montserrat_14, LV_PART_MAIN);
         lv_obj_set_style_text_align(fps_label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
         lv_obj_set_style_bg_color(fps_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(fps_label, LV_OPA_90, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(fps_label, LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_radius(fps_label, 12, LV_PART_MAIN);
         lv_obj_set_style_pad_hor(fps_label, 14, LV_PART_MAIN);
         lv_obj_set_style_pad_ver(fps_label, 4, LV_PART_MAIN);
@@ -780,12 +782,16 @@ void ui_integration_init(void) {
     lvgl_ready = true;
 
     // 8. Spawn LVGL Display Task on Core 1 (Priority 5)
-    xTaskCreatePinnedToCore(lvgl_display_task, "lvgl_task", 32768,
+    BaseType_t task_ok = xTaskCreatePinnedToCore(lvgl_display_task, "lvgl_task", 12288,
         NULL,
         5,
         NULL,
         1 // Pinned to Core 1
     );
+    if (task_ok != pdPASS) {
+        ESP_LOGE(TAG, "CRITICAL: Failed to create lvgl_task! Free internal SRAM: %zu",
+                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    }
 
     ESP_LOGI(TAG, "LVGL Integration initialized successfully on Core 1 (CMF Watch Pro @ 80MHz)");
 }
@@ -817,32 +823,62 @@ void ui_update_time(uint8_t hour, uint8_t min, uint8_t sec, const char *date_str
     if (cur_h_tile_idx != 1) return; // Only update clock on Watchface tile (1, 1)
     if (!ui_lvgl_lock()) return;
 
-    char clk_str[16];
-    snprintf(clk_str, sizeof(clk_str), "%02d:%02d", hour, min);
+    static int s_last_h = -1, s_last_m = -1, s_last_s = -1;
+    static char s_last_date[32] = "";
 
-    if (ui_cmf_home_clock) lv_label_set_text(ui_cmf_home_clock, clk_str);
-    if (date_str && ui_cmf_home_date) lv_label_set_text(ui_cmf_home_date, date_str);
+    if (hour != s_last_h) {
+        s_last_h = hour;
+        char h_str[8];
+        uint8_t h12 = hour % 12;
+        if (h12 == 0) h12 = 12;
+        snprintf(h_str, sizeof(h_str), "%02d", h12);
+        if (ui_cmf_home_hour) lv_label_set_text(ui_cmf_home_hour, h_str);
+        if (ui_cmf_home_ampm) lv_label_set_text(ui_cmf_home_ampm, (hour >= 12) ? "PM" : "AM");
+    }
+    if (min != s_last_m) {
+        s_last_m = min;
+        char m_str[8];
+        snprintf(m_str, sizeof(m_str), "%02d", min);
+        if (ui_cmf_home_min) lv_label_set_text(ui_cmf_home_min, m_str);
+    }
+    if (sec != s_last_s) {
+        s_last_s = sec;
+        char s_str[8];
+        snprintf(s_str, sizeof(s_str), "%02d", sec);
+        if (ui_cmf_home_sec) lv_label_set_text(ui_cmf_home_sec, s_str);
+    }
+    if (date_str && ui_cmf_home_date && strncmp(s_last_date, date_str, sizeof(s_last_date) - 1) != 0) {
+        strncpy(s_last_date, date_str, sizeof(s_last_date) - 1);
+        s_last_date[sizeof(s_last_date) - 1] = '\0';
+        lv_label_set_text(ui_cmf_home_date, date_str);
+    }
 
     ui_lvgl_unlock();
 }
 
 void ui_update_battery(float voltage, float percentage, bool is_charging) {
     if (!lvgl_ready) return;
-    if (!ui_lvgl_lock()) return;
-
     if (percentage > 100.0f) percentage = 100.0f;
     if (percentage < 0.0f) percentage = 0.0f;
 
+    int pct_i = (int)(percentage + 0.5f);
+    static int s_last_pct = -1;
+    static int s_last_chg = -1;
+    if (pct_i == s_last_pct && (int)is_charging == s_last_chg) return;
+    if (!ui_lvgl_lock()) return;
+    s_last_pct = pct_i;
+    s_last_chg = (int)is_charging;
+
     char bat_str[16], cc_str[24];
-    snprintf(bat_str, sizeof(bat_str), "%.0f%%", percentage);
-    snprintf(cc_str, sizeof(cc_str), is_charging ? "%.0f%% CHG" : "%.0f%%", percentage);
+    snprintf(bat_str, sizeof(bat_str), "%d%%", pct_i);
+    snprintf(cc_str, sizeof(cc_str), is_charging ? "%d%% CHG" : "%d%%", pct_i);
 
     if (ui_cmf_pill_batt_val) lv_label_set_text(ui_cmf_pill_batt_val, bat_str);
     if (ui_cmf_cc_batt) {
         lv_label_set_text(ui_cmf_cc_batt, cc_str);
         if (is_charging) {
             lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0x30D158), LV_PART_MAIN);
-        } else if (percentage < 20.0f) {
+        } else if (pct_i < 20) {
             lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0xFFD60A), LV_PART_MAIN);
         } else {
             lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
@@ -854,29 +890,42 @@ void ui_update_battery(float voltage, float percentage, bool is_charging) {
 
 void ui_update_health(uint32_t steps, uint16_t bpm, uint8_t spo2, uint16_t co2) {
     if (!lvgl_ready) return;
+    static uint32_t s_last_steps = 0xFFFFFFFF;
+    static uint16_t s_last_bpm = 0xFFFF;
+    static uint8_t  s_last_spo2 = 0xFF;
+    if (steps == s_last_steps && bpm == s_last_bpm && spo2 == s_last_spo2) return;
     if (!ui_lvgl_lock()) return;
 
     char buf[32];
-    if (ui_cmf_pill_steps_val) {
-        snprintf(buf, sizeof(buf), "%lu", (unsigned long)steps);
-        lv_label_set_text(ui_cmf_pill_steps_val, buf);
+    if (steps != s_last_steps) {
+        s_last_steps = steps;
+        if (ui_cmf_pill_steps_val) {
+            snprintf(buf, sizeof(buf), "%lu", (unsigned long)steps);
+            lv_label_set_text(ui_cmf_pill_steps_val, buf);
+        }
+        if (ui_cmf_act_steps) {
+            snprintf(buf, sizeof(buf), "%lu", (unsigned long)steps);
+            lv_label_set_text(ui_cmf_act_steps, buf);
+        }
+        if (ui_cmf_act_arc) {
+            uint32_t pct = (steps * 100) / 10000;
+            if (pct > 100) pct = 100;
+            lv_arc_set_value(ui_cmf_act_arc, (int16_t)pct);
+        }
     }
-    if (ui_cmf_act_steps) {
-        snprintf(buf, sizeof(buf), "%lu", (unsigned long)steps);
-        lv_label_set_text(ui_cmf_act_steps, buf);
+    if (bpm != s_last_bpm) {
+        s_last_bpm = bpm;
+        if (ui_cmf_hl_bpm_val) {
+            snprintf(buf, sizeof(buf), "%u", bpm);
+            lv_label_set_text(ui_cmf_hl_bpm_val, buf);
+        }
     }
-    if (ui_cmf_act_arc) {
-        uint32_t pct = (steps * 100) / 10000;
-        if (pct > 100) pct = 100;
-        lv_arc_set_value(ui_cmf_act_arc, (int16_t)pct);
-    }
-    if (ui_cmf_hl_bpm_val) {
-        snprintf(buf, sizeof(buf), "%u", bpm);
-        lv_label_set_text(ui_cmf_hl_bpm_val, buf);
-    }
-    if (ui_cmf_hl_spo2_val) {
-        snprintf(buf, sizeof(buf), "%u%%", spo2);
-        lv_label_set_text(ui_cmf_hl_spo2_val, buf);
+    if (spo2 != s_last_spo2) {
+        s_last_spo2 = spo2;
+        if (ui_cmf_hl_spo2_val) {
+            snprintf(buf, sizeof(buf), "%u%%", spo2);
+            lv_label_set_text(ui_cmf_hl_spo2_val, buf);
+        }
     }
 
     ui_lvgl_unlock();
