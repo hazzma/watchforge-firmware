@@ -11,6 +11,7 @@
 static const char *TAG = "WIFI_MGR";
 
 static wifi_mgr_state_t s_state = WIFI_MGR_IDLE;
+static bool s_wifi_initialized = false;
 static esp_netif_t *s_sta_netif = NULL;
 static SemaphoreHandle_t s_wifi_mutex = NULL;
 
@@ -133,7 +134,21 @@ esp_err_t wifi_manager_init(void) {
     esp_wifi_start();
 
     s_state = WIFI_MGR_IDLE;
+    s_wifi_initialized = true;
     ESP_LOGI(TAG, "Wi-Fi Manager initialized in Station mode");
+    return ESP_OK;
+}
+
+bool wifi_manager_is_initialized(void) {
+    return s_wifi_initialized;
+}
+
+esp_err_t wifi_manager_deinit(void) {
+    if (!s_wifi_initialized) return ESP_OK;
+    esp_wifi_stop();
+    esp_wifi_deinit();
+    s_wifi_initialized = false;
+    s_state = WIFI_MGR_IDLE;
     return ESP_OK;
 }
 

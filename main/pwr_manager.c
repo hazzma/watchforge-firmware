@@ -3,6 +3,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_private/esp_clk.h"
+#include "driver/usb_serial_jtag.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -10,6 +11,7 @@
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
 #include "diag_cli.h"
+#include <string.h>
 
 static const char *TAG = "PWR_MGR";
 
@@ -32,8 +34,9 @@ static bool s_active_locks_held = false;
 static esp_pm_lock_handle_t s_temp_locks[PWR_LOCK_COUNT] = {0};
 static bool s_temp_held[PWR_LOCK_COUNT] = {0};
 static const char *s_temp_lock_names[PWR_LOCK_COUNT] = {
-    "pwr_audio", "pwr_alarm", "pwr_wifi", "pwr_hr", "pwr_ble_sync", "pwr_usb"
+    "pwr_audio", "pwr_alarm", "pwr_wifi", "pwr_hr", "pwr_ble_sync", "pwr_usb", "pwr_dev_no_ls"
 };
+static volatile bool s_ls_allowed = false; // Default OFF at boot: safe for USB programming/debug
 
 static uint16_t s_timeout_sec = 15;
 static uint8_t s_active_brightness = 204; // ~80%
@@ -156,6 +159,11 @@ static void pwr_state_task(void *arg) {
                 break;
 
             case PWR_MSG_REQ_ON:
+                if (strcmp(msg.reason, "sleep_test") == 0) {
+                    diag_usb_set_forced_off(false);
+                    pwr_update_usb_lock(usb_serial_jtag_is_connected(), false);
+                    pwr_set_light_sleep_allowed(false);
+                }
                 if (s_power_state == PWR_STATE_OFF) {
                     acquire_active_locks();
                     s_power_state = PWR_STATE_ACTIVE;
@@ -202,6 +210,7 @@ esp_err_t pwr_manager_init(void) {
         esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, s_temp_lock_names[i], &s_temp_locks[i]);
     }
     acquire_active_locks();
+    pwr_set_light_sleep_allowed(false); // Kill-switch: light sleep disabled until `ls on` or `sleep_test`
 #endif
 
     // Load persisted timeout & brightness from NVS
@@ -305,6 +314,19 @@ void pwr_update_usb_lock(bool usb_present, bool usb_forced_off) {
     } else {
         pwr_lock_release(PWR_LOCK_USB);
     }
+}
+
+void pwr_set_light_sleep_allowed(bool allowed) {
+    s_ls_allowed = allowed;
+    if (allowed) {
+        pwr_lock_release(PWR_LOCK_DEV_NO_LS);
+    } else {
+        pwr_lock_acquire(PWR_LOCK_DEV_NO_LS);
+    }
+}
+
+bool pwr_is_light_sleep_allowed(void) {
+    return s_ls_allowed;
 }
 
 void pwr_set_screen_timeout_sec(uint16_t sec) {

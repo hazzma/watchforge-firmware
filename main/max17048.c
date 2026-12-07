@@ -97,3 +97,38 @@ bool max17048_read(float *voltage, float *soc) {
     *soc = (float)(soc_raw >> 8) + (float)(soc_raw & 0xFF) / 256.0f;
     return true;
 }
+
+static void sort_floats5(float a[5]) {
+    for (int i = 0; i < 4; i++) {
+        for (int j = i + 1; j < 5; j++) {
+            if (a[j] < a[i]) {
+                float t = a[i]; a[i] = a[j]; a[j] = t;
+            }
+        }
+    }
+}
+
+bool max17048_read_filtered(float *voltage, float *soc) {
+    float vs[5] = {0}, ss[5] = {0};
+    int ok_cnt = 0;
+    for (int i = 0; i < 5; i++) {
+        float v = 0, s = 0;
+        if (max17048_read(&v, &s)) {
+            vs[ok_cnt] = v;
+            ss[ok_cnt] = s;
+            ok_cnt++;
+        }
+        if (i < 4) vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (ok_cnt == 0) return false;
+    if (ok_cnt < 5) {
+        if (voltage) *voltage = vs[ok_cnt / 2];
+        if (soc) *soc = ss[ok_cnt / 2];
+        return true;
+    }
+    sort_floats5(vs);
+    sort_floats5(ss);
+    if (voltage) *voltage = vs[2];
+    if (soc) *soc = ss[2];
+    return true;
+}

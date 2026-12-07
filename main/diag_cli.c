@@ -13,8 +13,14 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "driver/gpio.h"
+#include "driver/i2c_master.h"
 #include "driver/usb_serial_jtag.h"
+#include "esp_attr.h"
 #include "max17048.h"
+#include "lsm6dso.h"
+#include "touch_cst9217.h"
+#include <sys/time.h>
+#include <time.h>
 
 #define RAM_LOG_SIZE 8192
 #define CLI_LINE_MAX 128
@@ -28,6 +34,53 @@ static volatile bool s_usb_forced_off = false;
 static TaskHandle_t s_cli_task_handle = NULL;
 static SemaphoreHandle_t s_cli_wake_sem = NULL;
 static volatile bool s_cli_paused = false;
+
+#define RTC_TRACE_MAGIC 0x57465254UL
+#define RTC_TRACE_CAP   32
+typedef struct {
+    uint8_t stage;
+    uint32_t uptime_ms;
+} rtc_trace_entry_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t head;
+    uint32_t count;
+    rtc_trace_entry_t entries[RTC_TRACE_CAP];
+} rtc_trace_buf_t;
+
+RTC_NOINIT_ATTR static rtc_trace_buf_t s_rtc_trace;
+
+void diag_rtc_trace(uint8_t stage) {
+    if (s_rtc_trace.magic != RTC_TRACE_MAGIC) {
+        s_rtc_trace.magic = RTC_TRACE_MAGIC;
+        s_rtc_trace.head = 0;
+        s_rtc_trace.count = 0;
+    }
+    uint32_t idx = s_rtc_trace.head % RTC_TRACE_CAP;
+    s_rtc_trace.entries[idx].stage = stage;
+    s_rtc_trace.entries[idx].uptime_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    s_rtc_trace.head = (idx + 1) % RTC_TRACE_CAP;
+    if (s_rtc_trace.count < RTC_TRACE_CAP) {
+        s_rtc_trace.count++;
+    }
+}
+
+void diag_rtc_trace_dump(void) {
+    printf("=== RTC SLEEP BREADCRUMB TRACE ===\n");
+    if (s_rtc_trace.magic != RTC_TRACE_MAGIC || s_rtc_trace.count == 0) {
+        printf("(empty / uninitialized)\n");
+    } else {
+        uint32_t cnt = s_rtc_trace.count;
+        uint32_t start = (s_rtc_trace.head + RTC_TRACE_CAP - cnt) % RTC_TRACE_CAP;
+        for (uint32_t i = 0; i < cnt; i++) {
+            rtc_trace_entry_t *e = &s_rtc_trace.entries[(start + i) % RTC_TRACE_CAP];
+            printf("  [%2lu] stage=%u @ %lu ms\n", (unsigned long)i, (unsigned)e->stage, (unsigned long)e->uptime_ms);
+        }
+    }
+    printf("==================================\n");
+    fflush(stdout);
+}
 
 static uint32_t s_wake_counts[16] = {0};
 static uint32_t s_wake_total = 0;
@@ -107,8 +160,26 @@ void diag_record_wakeup(esp_sleep_wakeup_cause_t cause) {
     s_wake_total++;
 }
 
+void diag_record_wakeup_causes(uint32_t causes_mask) {
+    if (causes_mask == 0) {
+        s_wake_counts[ESP_SLEEP_WAKEUP_UNDEFINED]++;
+        s_wake_total++;
+        return;
+    }
+    for (int i = 0; i < 16; i++) {
+        if (causes_mask & (1U << i)) {
+            s_wake_counts[i]++;
+        }
+    }
+    s_wake_total++;
+}
+
 bool diag_usb_is_forced_off(void) {
     return s_usb_forced_off;
+}
+
+void diag_usb_set_forced_off(bool off) {
+    s_usb_forced_off = off;
 }
 
 static void cmd_pm(void) {
@@ -158,15 +229,73 @@ static void cmd_wake(void) {
 }
 
 static void cmd_batt(void) {
-    float v = 0.0f, soc = 0.0f;
-    bool ok = max17048_read(&v, &soc);
+    float v_raw = 0.0f, soc_raw = 0.0f;
+    float v_filt = 0.0f, soc_filt = 0.0f;
+    bool ok_raw = max17048_read(&v_raw, &soc_raw);
+    bool ok_filt = max17048_read_filtered(&v_filt, &soc_filt);
     int chrg = gpio_get_level(GPIO_NUM_1);
+    int batt_int = gpio_get_level(GPIO_NUM_2);
+    int chrg_en = gpio_get_level(GPIO_NUM_42);
     printf("=== BATTERY (MAX17048) ===\n");
-    printf("I2C OK   : %s\n", ok ? "YES" : "NO");
-    printf("Voltage  : %.3f V\n", v);
-    printf("SOC      : %.2f %%\n", soc);
-    printf("CHRG_STAT (GPIO 1): %d\n", chrg);
+    printf("I2C OK    : raw=%s filt=%s\n", ok_raw ? "YES" : "NO", ok_filt ? "YES" : "NO");
+    printf("Raw       : %.3f V (%d mV) | SOC=%.2f %%\n", v_raw, (int)(v_raw * 1000.0f), soc_raw);
+    printf("Median-5  : %.3f V (%d mV) | SOC=%.2f %%\n", v_filt, (int)(v_filt * 1000.0f), soc_filt);
+    printf("CHRG_STAT (GPIO 1) : %d (%s)\n", chrg, chrg == 0 ? "CHARGING" : "NOT CHARGING");
+    printf("BATT_INT  (GPIO 2) : %d\n", batt_int);
+    printf("CHRG_EN   (GPIO 42): %d\n", chrg_en);
     printf("==========================\n");
+    fflush(stdout);
+}
+
+static void cmd_sensor_imu(void) {
+    uint8_t who = 0, c1 = 0, c2 = 0;
+    bool info_ok = lsm6dso_get_info(&who, &c1, &c2);
+    lsm6dso_data_t d = {0};
+    bool read_ok = lsm6dso_read(&d);
+    uint16_t steps = 0;
+    bool step_ok = lsm6dso_read_steps(&steps);
+    printf("=== IMU (LSM6DSO @ 0x%02X) ===\n", lsm6dso_get_address());
+    printf("Detected : %s | InfoOK=%d | WHO_AM_I=0x%02X | CTRL1_XL=0x%02X | CTRL2_G=0x%02X\n",
+           lsm6dso_is_detected() ? "YES" : "NO", info_ok ? 1 : 0, who, c1, c2);
+    printf("Accel (g): X=%+.3f  Y=%+.3f  Z=%+.3f  (readOK=%d)\n",
+           d.accel_x_g, d.accel_y_g, d.accel_z_g, read_ok ? 1 : 0);
+    printf("Gyro(dps): X=%+.2f  Y=%+.2f  Z=%+.2f\n",
+           d.gyro_x_dps, d.gyro_y_dps, d.gyro_z_dps);
+    printf("Temp (C) : %.2f C\n", d.temp_c);
+    printf("HW Steps : %u (stepOK=%d)\n", (unsigned)steps, step_ok ? 1 : 0);
+    printf("==============================\n");
+    fflush(stdout);
+}
+
+static void cmd_max30103(void) {
+    printf("=== MAX30103 (0x57) ===\n");
+    if (!i2c_bus_handle || !i2c_bus_mutex) {
+        printf("I2C bus not ready\n");
+        fflush(stdout);
+        return;
+    }
+    if (xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        esp_err_t p = i2c_master_probe(i2c_bus_handle, 0x57, 25);
+        if (p != ESP_OK) {
+            printf("Probe 0x57: NOT FOUND (%s)\n", esp_err_to_name(p));
+        } else {
+            i2c_device_config_t cfg = {
+                .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+                .device_address = 0x57,
+                .scl_speed_hz = I2C_MASTER_FREQ_HZ,
+            };
+            i2c_master_dev_handle_t dev = NULL;
+            if (i2c_master_bus_add_device(i2c_bus_handle, &cfg, &dev) == ESP_OK && dev) {
+                uint8_t r_part = 0xFF, part = 0, r_mode = 0x09, mode = 0;
+                i2c_master_transmit_receive(dev, &r_part, 1, &part, 1, pdMS_TO_TICKS(20));
+                i2c_master_transmit_receive(dev, &r_mode, 1, &mode, 1, pdMS_TO_TICKS(20));
+                i2c_master_bus_rm_device(dev);
+                printf("Probe 0x57: OK | PART_ID(0xFF)=0x%02X | MODE_CFG(0x09)=0x%02X\n", part, mode);
+            }
+        }
+        xSemaphoreGive(i2c_bus_mutex);
+    }
+    printf("=======================\n");
     fflush(stdout);
 }
 
@@ -266,6 +395,63 @@ static void process_command(char *line) {
         pwr_state_request_off("cli");
     } else if (strcmp(line, "on") == 0) {
         pwr_state_request_on("cli");
+    } else if (strcmp(line, "ls on") == 0) {
+        pwr_set_light_sleep_allowed(true);
+        printf("[CLI] Light sleep ALLOWED (dev lock released)\n");
+        fflush(stdout);
+    } else if (strcmp(line, "ls off") == 0) {
+        pwr_set_light_sleep_allowed(false);
+        printf("[CLI] Light sleep DISABLED (pwr_dev_no_ls lock held)\n");
+        fflush(stdout);
+    } else if (strcmp(line, "ls status") == 0) {
+        printf("[LS] allowed=%d usb_connected=%d usb_forced_off=%d state=%s\n",
+               pwr_is_light_sleep_allowed() ? 1 : 0,
+               usb_serial_jtag_is_connected() ? 1 : 0,
+               s_usb_forced_off ? 1 : 0,
+               pwr_state_str(pwr_state_get()));
+        cmd_pm();
+    } else if (strcmp(line, "rtctrace") == 0) {
+        diag_rtc_trace_dump();
+    } else if (strcmp(line, "sensor") == 0 || strcmp(line, "imu") == 0) {
+        cmd_sensor_imu();
+    } else if (strcmp(line, "max30103") == 0) {
+        cmd_max30103();
+    } else if (strcmp(line, "touch") == 0) {
+        uint16_t tx = 0, ty = 0;
+        bool pressed = touch_read(&tx, &ty);
+        printf("[TOUCH] pressed=%d x=%u y=%u TOUCH_INT(GPIO4)=%d\n",
+               pressed ? 1 : 0, (unsigned)tx, (unsigned)ty, gpio_get_level(GPIO_NUM_4));
+        fflush(stdout);
+    } else if (strcmp(line, "btn") == 0) {
+        printf("[BTN] BTN_5(GPIO5)=%d BTN_7(GPIO7)=%d BTN_16(GPIO16)=%d (0=pressed, 1=released)\n",
+               gpio_get_level(GPIO_NUM_5), gpio_get_level(GPIO_NUM_7), gpio_get_level(GPIO_NUM_16));
+        fflush(stdout);
+    } else if (strcmp(line, "vib") == 0) {
+        printf("[VIB] Pulsing GPIO 41 for 150ms...\n");
+        fflush(stdout);
+        gpio_set_level(GPIO_NUM_41, 1);
+        vTaskDelay(pdMS_TO_TICKS(150));
+        gpio_set_level(GPIO_NUM_41, 0);
+    } else if (strcmp(line, "time") == 0) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        struct tm ti;
+        gmtime_r(&tv.tv_sec, &ti);
+        printf("[TIME] epoch=%lld (%04d-%02d-%02d %02d:%02d:%02d) synced=%s\n",
+               (long long)tv.tv_sec,
+               ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday,
+               ti.tm_hour, ti.tm_min, ti.tm_sec,
+               (tv.tv_sec > 1700000000LL) ? "YES/FALLBACK" : "NO");
+        fflush(stdout);
+    } else if (strcmp(line, "ble test") == 0) {
+        uint16_t steps = 0;
+        lsm6dso_read_steps(&steps);
+        float v = 0, soc = 0;
+        max17048_read(&v, &soc);
+        esp_err_t r = ble_manager_send_telemetry(0, 0, steps, soc);
+        printf("[BLE] send_telemetry(steps=%u, soc=%.1f%%) -> %s\n",
+               (unsigned)steps, soc, esp_err_to_name(r));
+        fflush(stdout);
     } else if (strcmp(line, "ble") == 0) {
         bool conn = false; uint16_t itvl = 0, lat = 0, to = 0;
         ble_manager_get_conn_info(&conn, &itvl, &lat, &to);
@@ -328,16 +514,17 @@ static void process_command(char *line) {
         }
         esp_timer_stop(s_sleep_test_timer);
         esp_timer_start_once(s_sleep_test_timer, (uint64_t)sec * 1000000ULL);
+        pwr_set_light_sleep_allowed(true);
         s_usb_forced_off = true;
         pwr_update_usb_lock(usb_serial_jtag_is_connected(), true);
-        printf("[CLI] Entering light sleep test for %d s (usb off + off)...\n", sec);
+        printf("[CLI] Entering light sleep test for %d s (ls on + usb off + off)...\n", sec);
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(50));
         pwr_state_request_off("sleep_test");
     } else if (strcmp(line, "ramlog") == 0) {
         diag_ram_log_dump();
     } else if (strcmp(line, "help") == 0) {
-        printf("Commands: pm | wake | batt | heap | heapinfo | tasks | usb on|off | off | on | ble | timeout <10|15|30|60> | auto200 | ramlog\n");
+        printf("Commands: ls on|off|status | rtctrace | sensor | imu | batt | touch | btn | max30103 | vib | time | ble [test] | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
         fflush(stdout);
     } else {
         printf("[CLI] Unknown command '%s' (type 'help')\n", line);

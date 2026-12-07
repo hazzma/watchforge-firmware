@@ -28,6 +28,7 @@ typedef enum {
     PWR_LOCK_HR,
     PWR_LOCK_BLE_SYNC,
     PWR_LOCK_USB,
+    PWR_LOCK_DEV_NO_LS,
     PWR_LOCK_COUNT
 } pwr_lock_id_t;
 
@@ -58,6 +59,8 @@ void pwr_lock_acquire(pwr_lock_id_t id);
 void pwr_lock_release(pwr_lock_id_t id);
 bool pwr_lock_is_held(pwr_lock_id_t id);
 void pwr_update_usb_lock(bool usb_present, bool usb_forced_off);
+void pwr_set_light_sleep_allowed(bool allowed);
+bool pwr_is_light_sleep_allowed(void);
 
 // Screen timeout (10/15/30/60s, default 15s, dim 5s prior) & brightness + NVS 2s debounce
 void pwr_set_screen_timeout_sec(uint16_t sec);

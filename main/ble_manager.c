@@ -40,6 +40,8 @@ static ble_notif_cb_t s_notif_cb = NULL;
 static ble_call_cb_t s_call_cb = NULL;
 static ble_wifi_prov_cb_t s_wifi_cb = NULL;
 static ble_device_scanned_cb_t s_scan_dev_cb = NULL;
+static ble_find_watch_cb_t s_find_watch_cb = NULL;
+static uint8_t s_last_telemetry[8] = {0};
 
 static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
                                struct ble_gatt_access_ctxt *ctxt, void *arg);
@@ -91,8 +93,7 @@ static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     switch (uuid16) {
         case 0xFFE1: // Telemetry read
             if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-                uint8_t dummy[8] = {0};
-                os_mbuf_append(ctxt->om, dummy, sizeof(dummy));
+                os_mbuf_append(ctxt->om, s_last_telemetry, sizeof(s_last_telemetry));
                 return 0;
             }
             break;
@@ -119,14 +120,16 @@ static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
             }
             break;
 
-        case 0xFFE3: // Notification / Call Alert
+        case 0xFFE3: // Notification / Call Alert / Find Watch
             if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
                 uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
                 char str_buf[128] = {0};
                 os_mbuf_copydata(ctxt->om, 0, len < 127 ? len : 127, str_buf);
 
-                // Protocol: "CALL:<caller_name>" or "MSG:<sender>|<text>"
-                if (strncmp(str_buf, "CALL:", 5) == 0) {
+                if (strncmp(str_buf, "CMD|FIND_WATCH|", 15) == 0) {
+                    bool ring = (str_buf[15] == '1');
+                    if (s_find_watch_cb) s_find_watch_cb(ring);
+                } else if (strncmp(str_buf, "CALL:", 5) == 0) {
                     if (s_call_cb) s_call_cb(str_buf + 5, true);
                 } else if (strncmp(str_buf, "MSG:", 4) == 0) {
                     char *sep = strchr(str_buf + 4, '|');
@@ -135,6 +138,15 @@ static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
                         if (s_notif_cb) s_notif_cb(str_buf + 4, sep + 1);
                     } else {
                         if (s_notif_cb) s_notif_cb("Notice", str_buf + 4);
+                    }
+                } else {
+                    // Android WatchNotificationListener format: "<app>|<title>|<body>"
+                    char *sep1 = strchr(str_buf, '|');
+                    if (sep1) {
+                        *sep1 = '\0';
+                        if (s_notif_cb) s_notif_cb(str_buf, sep1 + 1);
+                    } else {
+                        if (s_notif_cb) s_notif_cb("Notice", str_buf);
                     }
                 }
                 return 0;
@@ -400,22 +412,24 @@ bool ble_manager_is_connected(void) {
     return (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
 }
 
+void ble_manager_update_telemetry(uint16_t bpm, uint8_t spo2, uint32_t steps, float batt_pct) {
+    s_last_telemetry[0] = (uint8_t)(bpm & 0xFF);
+    s_last_telemetry[1] = (uint8_t)((bpm >> 8) & 0xFF);
+    s_last_telemetry[2] = spo2;
+    s_last_telemetry[3] = (uint8_t)batt_pct;
+    s_last_telemetry[4] = (uint8_t)(steps & 0xFF);
+    s_last_telemetry[5] = (uint8_t)((steps >> 8) & 0xFF);
+    s_last_telemetry[6] = (uint8_t)((steps >> 16) & 0xFF);
+    s_last_telemetry[7] = (uint8_t)((steps >> 24) & 0xFF);
+}
+
 esp_err_t ble_manager_send_telemetry(uint16_t bpm, uint8_t spo2, uint32_t steps, float batt_pct) {
+    ble_manager_update_telemetry(bpm, spo2, steps, batt_pct);
     if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint8_t payload[8];
-    payload[0] = (uint8_t)(bpm & 0xFF);
-    payload[1] = (uint8_t)((bpm >> 8) & 0xFF);
-    payload[2] = spo2;
-    payload[3] = (uint8_t)batt_pct;
-    payload[4] = (uint8_t)(steps & 0xFF);
-    payload[5] = (uint8_t)((steps >> 8) & 0xFF);
-    payload[6] = (uint8_t)((steps >> 16) & 0xFF);
-    payload[7] = (uint8_t)((steps >> 24) & 0xFF);
-
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(payload, sizeof(payload));
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(s_last_telemetry, sizeof(s_last_telemetry));
     if (om) {
         int rc = ble_gatts_notify_custom(s_conn_handle, s_telemetry_val_handle, om);
         return (rc == 0) ? ESP_OK : ESP_FAIL;
@@ -441,3 +455,4 @@ void ble_manager_set_notif_cb(ble_notif_cb_t cb) { s_notif_cb = cb; }
 void ble_manager_set_call_cb(ble_call_cb_t cb) { s_call_cb = cb; }
 void ble_manager_set_wifi_prov_cb(ble_wifi_prov_cb_t cb) { s_wifi_cb = cb; }
 void ble_manager_set_device_scanned_cb(ble_device_scanned_cb_t cb) { s_scan_dev_cb = cb; }
+void ble_manager_set_find_watch_cb(ble_find_watch_cb_t cb) { s_find_watch_cb = cb; }

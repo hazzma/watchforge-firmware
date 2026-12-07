@@ -6,6 +6,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "hal/gpio_ll.h"
+#include "soc/gpio_struct.h"
 #include "driver/i2c_master.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
@@ -13,6 +15,7 @@
 #include "esp_timer.h"
 #include "esp_sleep.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 
 #include "display_co5300.h"
 #include "touch_cst9217.h"
@@ -60,8 +63,12 @@ static uint8_t current_min = 0;
 static uint8_t current_sec = 0;
 static char s_date_buf[32] = "--";
 static bool s_time_synced = false;
+static int16_t s_tz_offset_min = 0;
 static float s_last_soc = 0.0f;
 static float s_last_volt = 0.0f;
+static uint32_t s_cur_steps = 0;
+static bool s_chrg_cutoff_active = false;
+static volatile uint32_t s_isr_btn_mask = 0;
 
 static void on_wifi_scan_done(uint16_t count, const wifi_scanned_ap_t *ap_list) {
     ui_update_wifi_scan_results(count, ap_list);
@@ -71,7 +78,44 @@ static void on_wifi_status_changed(wifi_mgr_state_t state, const char *ip_addr) 
     ESP_LOGW(TAG, "Wi-Fi State=%d, IP=%s", state, ip_addr ? ip_addr : "0.0.0.0");
 }
 
+static void save_rtc_nvs(void) {
+    if (!s_time_synced) return;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    nvs_handle_t h;
+    if (nvs_open("watch_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i64(h, "rtc_epoch", (int64_t)tv.tv_sec);
+        nvs_set_i16(h, "tz_min", s_tz_offset_min);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static void restore_rtc_nvs(void) {
+    nvs_handle_t h;
+    if (nvs_open("watch_cfg", NVS_READONLY, &h) == ESP_OK) {
+        int64_t ep = 0;
+        int16_t tz = 0;
+        if (nvs_get_i64(h, "rtc_epoch", &ep) == ESP_OK && ep > 1700000000LL) {
+            nvs_get_i16(h, "tz_min", &tz);
+            s_tz_offset_min = tz;
+            struct timeval tv = { .tv_sec = (time_t)ep, .tv_usec = 0 };
+            settimeofday(&tv, NULL);
+            // Restored fallback epoch; keep s_time_synced=false until phone syncs
+        }
+        nvs_close(h);
+    }
+}
+
+static void format_date_from_tm(const struct tm *ti) {
+    static const char *days[]   = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+    static const char *months[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+    snprintf(s_date_buf, sizeof(s_date_buf), "%s, %d %s",
+             days[ti->tm_wday % 7], ti->tm_mday, months[ti->tm_mon % 12]);
+}
+
 static void on_ble_time_sync(uint32_t epoch_sec, int16_t timezone_offset_min) {
+    s_tz_offset_min = timezone_offset_min;
     struct timeval tv = { .tv_sec = (time_t)(epoch_sec + (timezone_offset_min * 60)), .tv_usec = 0 };
     settimeofday(&tv, NULL);
     s_time_synced = true;
@@ -82,21 +126,41 @@ static void on_ble_time_sync(uint32_t epoch_sec, int16_t timezone_offset_min) {
     current_min  = timeinfo.tm_min;
     current_sec  = timeinfo.tm_sec;
 
-    static const char *days[]   = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
-    static const char *months[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
-    snprintf(s_date_buf, sizeof(s_date_buf), "%s, %d %s",
-             days[timeinfo.tm_wday % 7], timeinfo.tm_mday, months[timeinfo.tm_mon % 12]);
+    format_date_from_tm(&timeinfo);
     ui_update_time(current_hour, current_min, current_sec, s_date_buf);
+    save_rtc_nvs();
+    diag_ram_log("BLE TIME_SYNC %02u:%02u:%02u %s", current_hour, current_min, current_sec, s_date_buf);
 }
 
 static void on_ble_wifi_prov(const char *ssid, const char *password) {
+    if (!wifi_manager_is_initialized()) {
+        if (wifi_manager_init() != ESP_OK) return;
+    }
     wifi_manager_connect(ssid, password);
 }
 
-// --- GPIO ISRs (Zero polling) ---
+static void on_ble_notif(const char *sender, const char *message) {
+    diag_ram_log("BLE NOTIF [%s] %s", sender ? sender : "", message ? message : "");
+    gpio_set_level(VIBRATOR_PIN, 1);
+    vTaskDelay(pdMS_TO_TICKS(60));
+    gpio_set_level(VIBRATOR_PIN, 0);
+}
+
+static void on_ble_call(const char *caller, bool incoming) {
+    diag_ram_log("BLE CALL [%s] inc=%d", caller ? caller : "", incoming ? 1 : 0);
+    gpio_set_level(VIBRATOR_PIN, incoming ? 1 : 0);
+}
+
+static void on_ble_find_watch(bool ring) {
+    diag_ram_log("BLE FIND_WATCH=%d", ring ? 1 : 0);
+    gpio_set_level(VIBRATOR_PIN, ring ? 1 : 0);
+}
+
+// --- GPIO ISRs (Zero polling, IRAM safe) ---
 static void IRAM_ATTR btn_gpio_isr_handler(void *arg) {
     uint32_t pin = (uint32_t)(uintptr_t)arg;
-    gpio_intr_disable((gpio_num_t)pin);
+    gpio_ll_intr_disable(&GPIO, pin);
+    s_isr_btn_mask |= (1U << pin);
     BaseType_t hpw = pdFALSE;
     if (s_evt_task_handle) {
         xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits, &hpw);
@@ -166,6 +230,7 @@ static void arm_button_light_sleep_wakeup(void) {
 }
 
 static void disarm_button_light_sleep_wakeup(void) {
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
     const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
     for (int i = 0; i < 3; i++) {
         gpio_wakeup_disable(pins[i]);
@@ -191,14 +256,35 @@ static void refresh_rtc_clock_to_ui(void) {
 
 static void read_battery_once(bool log_to_ram) {
     float v = 0.0f, soc = 0.0f;
-    if (max17048_read(&v, &soc)) {
+    if (max17048_read_filtered(&v, &soc)) {
         s_last_volt = v;
         s_last_soc = soc;
+        // 80% / 76% charge cutoff hysteresis on CHRG_EN_PIN (GPIO 42)
+        if (!s_chrg_cutoff_active && soc >= 80.0f) {
+            s_chrg_cutoff_active = true;
+            gpio_set_level(CHRG_EN_PIN, 0);
+        } else if (s_chrg_cutoff_active && soc <= 76.0f) {
+            s_chrg_cutoff_active = false;
+            gpio_set_level(CHRG_EN_PIN, 1);
+        }
         bool charging = (gpio_get_level(CHRG_STAT_PIN) == 0);
         ui_update_battery(v, soc, charging);
+
+        uint16_t hw_steps = 0;
+        if (lsm6dso_read_steps(&hw_steps)) {
+            s_cur_steps = hw_steps;
+            ui_update_health(s_cur_steps, 0, 0, 0);
+        }
+        if (ble_manager_is_connected() && pwr_state_get() != PWR_STATE_OFF) {
+            ble_manager_send_telemetry(0, 0, s_cur_steps, soc);
+        } else {
+            ble_manager_update_telemetry(0, 0, s_cur_steps, soc);
+        }
+
         if (log_to_ram) {
-            diag_ram_log("BATT 30m: V=%.3fV (%dmV) SOC=%.2f%% chrg=%d",
-                         v, (int)(v * 1000.0f), soc, charging ? 1 : 0);
+            diag_ram_log("BATT: V=%.3fV (%dmV) SOC=%.2f%% chrg=%d cutoff=%d steps=%lu",
+                         v, (int)(v * 1000.0f), soc, charging ? 1 : 0,
+                         s_chrg_cutoff_active ? 1 : 0, (unsigned long)s_cur_steps);
         }
     }
 }
@@ -213,36 +299,57 @@ static void pwr_on_exit_dim(uint8_t active_b) {
 }
 
 static void pwr_on_enter_off(void) {
+    diag_rtc_trace(10);
     if (s_ui_sec_timer) esp_timer_stop(s_ui_sec_timer);
     ui_suspend_for_sleep();
+    diag_rtc_trace(11);
     display_sleep_enter();
+    diag_rtc_trace(12);
     touch_cst9217_sleep();
+    diag_rtc_trace(13);
     ble_manager_set_screen_state(false);
     arm_button_light_sleep_wakeup();
+    diag_rtc_trace(14);
     if (diag_usb_is_forced_off() || !usb_serial_jtag_is_connected()) {
         diag_cli_suspend();
     }
+    diag_rtc_trace(15);
 }
 
 static void pwr_on_exit_off(const char *reason, uint8_t target_b) {
-    (void)reason;
-    diag_record_wakeup(esp_sleep_get_wakeup_cause());
+    diag_rtc_trace(20);
+    uint32_t causes = esp_sleep_get_wakeup_causes();
+    diag_record_wakeup_causes(causes);
     disarm_button_light_sleep_wakeup();
     diag_cli_resume();
+    diag_rtc_trace(21);
 
+    // Tactile wake feedback (useful even when LCD is damaged)
+    gpio_set_level(VIBRATOR_PIN, 1);
     touch_cst9217_wake_rst_begin();
+    gpio_set_level(VIBRATOR_PIN, 0);
+
     display_wake_prepare();
+    diag_rtc_trace(22);
     touch_cst9217_wake_rst_finish();
     ui_resume_and_render_first_frame();
+    diag_rtc_trace(23);
     display_wake_display_on(target_b);
     touch_cst9217_resume_task();
     ble_manager_set_screen_state(true);
+    diag_rtc_trace(24);
 
     refresh_rtc_clock_to_ui();
     read_battery_once(false);
     if (s_ui_sec_timer) {
         esp_timer_start_periodic(s_ui_sec_timer, 1000000ULL);
     }
+    diag_ram_log("WAKE reason=%s causes=0x%08lX", reason ? reason : "?", (unsigned long)causes);
+    if (usb_serial_jtag_is_connected()) {
+        printf("[WAKE] reason=%s causes=0x%08lX\n", reason ? reason : "?", (unsigned long)causes);
+        fflush(stdout);
+    }
+    diag_rtc_trace(25);
 }
 
 // --- Idle Peripherals Shutdown (v2 butir 1.8) ---
@@ -294,7 +401,11 @@ static void system_event_task(void *pvParameters) {
         xTaskNotifyWait(0, 0xFFFFFFFF, &bits, portMAX_DELAY);
 
         if (bits & NOTIFY_BTN_ISR) {
-            if (pwr_state_get() == PWR_STATE_OFF) {
+            uint32_t mask = s_isr_btn_mask;
+            s_isr_btn_mask = 0;
+            power_state_t st = pwr_state_get();
+            diag_ram_log("BTN_ISR mask=0x%lX state=%s", (unsigned long)mask, pwr_state_str(st));
+            if (st == PWR_STATE_OFF) {
                 pwr_state_request_on("btn");
                 btn7_long_fired = true;
             }
@@ -319,9 +430,13 @@ static void system_event_task(void *pvParameters) {
                 pwr_state_notify_activity();
 
                 if (b5 == 0 && last_b5 == 1) {
+                    diag_ram_log("BTN5 -> NEXT");
+                    if (usb_serial_jtag_is_connected()) printf("[BTN] BTN_5 (GPIO5) -> NEXT\n");
                     ui_tile_next();
                 }
                 if (b16 == 0 && last_b16 == 1) {
+                    diag_ram_log("BTN16 -> PREV");
+                    if (usb_serial_jtag_is_connected()) printf("[BTN] BTN_16 (GPIO16) -> PREV\n");
                     ui_tile_prev();
                 }
 
@@ -335,8 +450,12 @@ static void system_event_task(void *pvParameters) {
                     if (s_btn7_long_timer) esp_timer_stop(s_btn7_long_timer);
                     if (!btn7_long_fired) {
                         if (!ui_is_on_home()) {
+                            diag_ram_log("BTN7 -> HOME");
+                            if (usb_serial_jtag_is_connected()) printf("[BTN] BTN_7 (GPIO7) -> HOME\n");
                             ui_tile_home();
                         } else {
+                            diag_ram_log("BTN7 -> OFF");
+                            if (usb_serial_jtag_is_connected()) printf("[BTN] BTN_7 (GPIO7) -> OFF\n");
                             pwr_state_request_off("btn7");
                         }
                     }
@@ -435,6 +554,9 @@ void app_main(void) {
     ble_manager_init("WatchForge-S3");
     ble_manager_set_time_sync_cb(on_ble_time_sync);
     ble_manager_set_wifi_prov_cb(on_ble_wifi_prov);
+    ble_manager_set_notif_cb(on_ble_notif);
+    ble_manager_set_call_cb(on_ble_call);
+    ble_manager_set_find_watch_cb(on_ble_find_watch);
 
     // 6. Power ON AMOLED & Touch Rail (GPIO 8) and reset CST9217 (GPIO 3 + INT GPIO 4)
     gpio_config_t rst_pwr_cfg = {
@@ -480,7 +602,8 @@ void app_main(void) {
     lsm6dso_init();
     shutdown_idle_peripherals();
 
-    // 8. UI & Display
+    // 8. UI & Display + Fallback RTC
+    restore_rtc_nvs();
     ui_integration_init();
     ui_update_time(0, 0, 0, "--");
     ui_update_health(0, 0, 0, 0);
@@ -544,7 +667,7 @@ void app_main(void) {
         .on_exit_dim = pwr_on_exit_dim,
         .on_enter_off = pwr_on_enter_off,
         .on_exit_off = pwr_on_exit_off,
-        .on_nvs_flush_before_off = NULL,
+        .on_nvs_flush_before_off = save_rtc_nvs,
     };
     pwr_state_init(&cbs);
     pwr_update_usb_lock(usb_serial_jtag_is_connected(), diag_usb_is_forced_off());

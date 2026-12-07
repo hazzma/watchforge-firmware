@@ -14,6 +14,7 @@ typedef void (*ble_notif_cb_t)(const char *sender, const char *message);
 typedef void (*ble_call_cb_t)(const char *caller, bool incoming);
 typedef void (*ble_wifi_prov_cb_t)(const char *ssid, const char *password);
 typedef void (*ble_device_scanned_cb_t)(const char *name, const char *addr_str, int8_t rssi);
+typedef void (*ble_find_watch_cb_t)(bool ring);
 
 /**
  * @brief Initialize BLE subsystem (NimBLE 5.0) and register GATT services
@@ -37,6 +38,7 @@ bool ble_manager_is_connected(void);
  * @brief Send live telemetry stream (Notify characteristic to phone)
  */
 esp_err_t ble_manager_send_telemetry(uint16_t bpm, uint8_t spo2, uint32_t steps, float batt_pct);
+void ble_manager_update_telemetry(uint16_t bpm, uint8_t spo2, uint32_t steps, float batt_pct);
 
 /**
  * @brief Scan for nearby BLE devices (e.g. for Bluetooth Settings page)
@@ -67,6 +69,7 @@ void ble_manager_set_wifi_prov_cb(ble_wifi_prov_cb_t cb);
  * @brief Register callback for nearby scanned devices
  */
 void ble_manager_set_device_scanned_cb(ble_device_scanned_cb_t cb);
+void ble_manager_set_find_watch_cb(ble_find_watch_cb_t cb);
 
 #ifdef __cplusplus
 }

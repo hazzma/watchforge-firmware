@@ -8,11 +8,16 @@
 
 static const char *TAG = "LSM6DSO";
 
-#define LSM6DSO_WHO_AM_I_REG 0x0F
-#define LSM6DSO_CTRL1_XL_REG 0x10
-#define LSM6DSO_CTRL2_G_REG  0x11
-#define LSM6DSO_CTRL3_C_REG  0x12
-#define LSM6DSO_OUT_TEMP_REG 0x20
+#define LSM6DSO_FUNC_CFG_ACCESS 0x01
+#define LSM6DSO_WHO_AM_I_REG    0x0F
+#define LSM6DSO_CTRL1_XL_REG    0x10
+#define LSM6DSO_CTRL2_G_REG     0x11
+#define LSM6DSO_CTRL3_C_REG     0x12
+#define LSM6DSO_CTRL6_C_REG     0x15
+#define LSM6DSO_OUT_TEMP_REG    0x20
+#define LSM6DSO_EMB_FUNC_EN_A   0x04
+#define LSM6DSO_STEP_CNT_L_REG  0x62
+#define LSM6DSO_EMB_FUNC_INIT_A 0x66
 
 static i2c_master_dev_handle_t lsm6dso_dev_handle = NULL;
 static uint8_t lsm6dso_addr = 0x6A;
@@ -85,13 +90,49 @@ esp_err_t lsm6dso_init(void) {
         ESP_LOGI(TAG, "LSM6DSO WHO_AM_I: 0x%02X (Valid STMicroelectronics IMU)", who_am_i);
     }
 
-    write_reg(LSM6DSO_CTRL3_C_REG, 0x04);
+    write_reg(LSM6DSO_CTRL3_C_REG, 0x44); // BDU=1, IF_INC=1
     vTaskDelay(pdMS_TO_TICKS(10));
-    write_reg(LSM6DSO_CTRL1_XL_REG, 0x40);
-    write_reg(LSM6DSO_CTRL2_G_REG, 0x40);
+    write_reg(LSM6DSO_CTRL6_C_REG, 0x10); // XL_HM_MODE=1 (low-power accel)
+    write_reg(LSM6DSO_CTRL1_XL_REG, 0x20); // 26 Hz, +-2g
+    write_reg(LSM6DSO_CTRL2_G_REG, 0x00); // Gyro power-down by default
 
-    ESP_LOGI(TAG, "LSM6DSO 6-Axis Gyro & Accelerometer initialized (104Hz, +-2g, 250dps)");
+    // Enable hardware pedometer in embedded functions bank
+    if (write_reg(LSM6DSO_FUNC_CFG_ACCESS, 0x80) == ESP_OK) {
+        write_reg(LSM6DSO_EMB_FUNC_EN_A, 0x08);   // PEDO_EN
+        write_reg(LSM6DSO_EMB_FUNC_INIT_A, 0x08); // STEP_DET_INIT
+        write_reg(LSM6DSO_FUNC_CFG_ACCESS, 0x00);
+    }
+
+    ESP_LOGI(TAG, "LSM6DSO initialized (26Hz LP accel, gyro OFF, HW pedo ON)");
     return ESP_OK;
+}
+
+bool lsm6dso_read_steps(uint16_t *steps) {
+    if (!steps || !lsm6dso_detected || !lsm6dso_dev_handle) return false;
+    uint8_t buf[2] = {0};
+    if (write_reg(LSM6DSO_FUNC_CFG_ACCESS, 0x80) != ESP_OK) return false;
+    esp_err_t err = read_bytes(LSM6DSO_STEP_CNT_L_REG, buf, 2);
+    write_reg(LSM6DSO_FUNC_CFG_ACCESS, 0x00);
+    if (err != ESP_OK) return false;
+    *steps = (uint16_t)(((uint16_t)buf[1] << 8) | buf[0]);
+    return true;
+}
+
+bool lsm6dso_get_info(uint8_t *who_am_i, uint8_t *ctrl1_xl, uint8_t *ctrl2_g) {
+    if (!lsm6dso_dev_handle) return false;
+    uint8_t w = 0, c1 = 0, c2 = 0;
+    if (read_bytes(LSM6DSO_WHO_AM_I_REG, &w, 1) != ESP_OK) return false;
+    read_bytes(LSM6DSO_CTRL1_XL_REG, &c1, 1);
+    read_bytes(LSM6DSO_CTRL2_G_REG, &c2, 1);
+    if (who_am_i) *who_am_i = w;
+    if (ctrl1_xl) *ctrl1_xl = c1;
+    if (ctrl2_g) *ctrl2_g = c2;
+    return true;
+}
+
+void lsm6dso_set_gyro_enabled(bool en) {
+    if (!lsm6dso_detected || !lsm6dso_dev_handle) return;
+    write_reg(LSM6DSO_CTRL2_G_REG, en ? 0x20 : 0x00);
 }
 
 bool lsm6dso_is_detected(void) {

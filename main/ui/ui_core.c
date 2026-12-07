@@ -144,7 +144,7 @@ void ui_core_init(void) {
     (void)tile_widgets_w2_c_5;
     lv_obj_t *tile_widgets_w2_cap_6 = ui_mk_label(tile_widgets, 36, 192, 200, 26, "HEART RATE", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)tile_widgets_w2_cap_6;
-    lv_obj_t *tile_widgets_w2_v_7 = ui_mk_label(tile_widgets, 36, 222, 80, 62, "98", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *tile_widgets_w2_v_7 = ui_mk_label(tile_widgets, 36, 222, 80, 62, "--", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)tile_widgets_w2_v_7;
     lv_obj_t *tile_widgets_w2_unit_8 = ui_mk_label(tile_widgets, 120, 244, 80, 26, "bpm", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)tile_widgets_w2_unit_8;

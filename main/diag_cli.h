@@ -31,11 +31,19 @@ void diag_ram_log_dump(void);
  * @brief Record a wakeup event by cause (for wakeups/min telemetry).
  */
 void diag_record_wakeup(esp_sleep_wakeup_cause_t cause);
+void diag_record_wakeup_causes(uint32_t causes_mask);
 
 /**
  * @brief Returns true if user issued `usb off` to allow light sleep while USB is plugged.
  */
 bool diag_usb_is_forced_off(void);
+void diag_usb_set_forced_off(bool off);
+
+/**
+ * @brief RTC NOINIT breadcrumb trace surviving manual resets after sleep hangs.
+ */
+void diag_rtc_trace(uint8_t stage);
+void diag_rtc_trace_dump(void);
 
 #ifdef __cplusplus
 }

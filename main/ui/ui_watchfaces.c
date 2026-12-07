@@ -227,7 +227,7 @@ static void build_wf_bento(lv_obj_t *parent) {
     (void)wf_bento_be_st_i_2;
     lv_obj_t *wf_bento_be_st_cap_3 = ui_mk_label(parent, 32, 148, 152, 26, "STEPS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)wf_bento_be_st_cap_3;
-    lv_obj_t *wf_bento_be_st_v_4 = ui_mk_label(parent, 32, 180, 152, 60, "9842", &ui_font_inter_sb_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *wf_bento_be_st_v_4 = ui_mk_label(parent, 32, 180, 152, 60, "--", &ui_font_inter_sb_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)wf_bento_be_st_v_4;
     s_lbl_steps = wf_bento_be_st_v_4;
     lv_obj_t *wf_bento_be_hr_c_5 = ui_mk_rect(parent, 210, 100, 184, 150, 0x141416, 14, false);
@@ -236,7 +236,7 @@ static void build_wf_bento(lv_obj_t *parent) {
     (void)wf_bento_be_hr_i_6;
     lv_obj_t *wf_bento_be_hr_cap_7 = ui_mk_label(parent, 226, 148, 152, 26, "BPM", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)wf_bento_be_hr_cap_7;
-    lv_obj_t *wf_bento_be_hr_v_8 = ui_mk_label(parent, 226, 180, 152, 60, "72", &ui_font_inter_sb_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *wf_bento_be_hr_v_8 = ui_mk_label(parent, 226, 180, 152, 60, "--", &ui_font_inter_sb_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)wf_bento_be_hr_v_8;
     s_lbl_hr = wf_bento_be_hr_v_8;
     lv_obj_t *wf_bento_be_ba_c_9 = ui_mk_rect(parent, 16, 260, 184, 150, 0x141416, 14, false);
@@ -245,7 +245,7 @@ static void build_wf_bento(lv_obj_t *parent) {
     (void)wf_bento_be_ba_i_10;
     lv_obj_t *wf_bento_be_ba_cap_11 = ui_mk_label(parent, 32, 308, 152, 26, "BATTERY", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)wf_bento_be_ba_cap_11;
-    lv_obj_t *wf_bento_be_ba_v_12 = ui_mk_label(parent, 32, 340, 152, 60, "86%", &ui_font_inter_sb_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *wf_bento_be_ba_v_12 = ui_mk_label(parent, 32, 340, 152, 60, "--%", &ui_font_inter_sb_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)wf_bento_be_ba_v_12;
     s_lbl_batt = wf_bento_be_ba_v_12;
     lv_obj_t *wf_bento_be_wx_c_13 = ui_mk_rect(parent, 210, 260, 184, 150, 0x141416, 14, false);
@@ -280,20 +280,20 @@ static void build_wf_cmf_dot(lv_obj_t *parent) {
     ui_mk_rect(parent, 206, 118, 184, 104, 0x141416, 14, false);
     s_cmf_steps_arc = ui_mk_arc(parent, 214, 142, 56, 56, 84, 5, 0x2C2C30, 0xFF4F00);
     ui_mk_img(parent, 230, 158, &ui_img_cmf_pill_steps_ico, 0xFFFFFF, true);
-    s_lbl_steps = ui_mk_label(parent, 278, 144, 104, 28, "8420", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    s_lbl_steps = ui_mk_label(parent, 278, 144, 104, 28, "--", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     ui_mk_label(parent, 278, 176, 104, 26, "STEPS", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     ui_mk_rect(parent, 206, 236, 184, 104, 0x141416, 14, false);
-    s_cmf_batt_arc = ui_mk_arc(parent, 214, 260, 56, 56, 88, 5, 0x2C2C30, 0xFFFFFF);
+    s_cmf_batt_arc = ui_mk_arc(parent, 214, 260, 56, 56, 0, 5, 0x2C2C30, 0xFFFFFF);
     ui_mk_img(parent, 230, 276, &ui_img_cmf_pill_batt_ico, 0xFF4F00, true);
-    s_lbl_batt = ui_mk_label(parent, 278, 262, 104, 28, "88%", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    s_lbl_batt = ui_mk_label(parent, 278, 262, 104, 28, "--%", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     ui_mk_label(parent, 278, 294, 104, 26, "POWER", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     // Bottom Horizon Pill: exact v1 Heart & Sun 24x24 icons
     ui_mk_rect(parent, 40, 392, 330, 66, 0x141416, 14, false);
     ui_mk_img(parent, 66, 413, &ui_img_cmf_home_hr_ico, 0xFF4F00, true);
-    s_lbl_hr = ui_mk_label(parent, 100, 412, 104, 28, "74 BPM", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    s_lbl_hr = ui_mk_label(parent, 100, 412, 104, 28, "-- BPM", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     ui_mk_rect(parent, 210, 413, 2, 24, 0x2C2C30, 0, false);
     ui_mk_img(parent, 228, 413, &ui_img_cmf_home_wx_ico, 0xFFFFFF, true);
-    ui_mk_label(parent, 262, 412, 80, 28, "25C", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    ui_mk_label(parent, 262, 412, 80, 28, "--C", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
 }
 
 void ui_wf_build(lv_obj_t *home_tile, uint8_t wf_idx) {
@@ -434,13 +434,21 @@ void ui_wf_update_metrics(uint32_t steps, uint16_t bpm, uint8_t batt_pct, bool b
         lv_label_set_text(s_lbl_steps, buf);
     }
     if (s_lbl_hr) {
-        if (s_active_wf == 6) snprintf(buf, sizeof(buf), "%u BPM", (unsigned)bpm);
-        else snprintf(buf, sizeof(buf), "%u", (unsigned)bpm);
-        lv_label_set_text(s_lbl_hr, buf);
+        if (bpm == 0) {
+            lv_label_set_text(s_lbl_hr, (s_active_wf == 6) ? "-- BPM" : "--");
+        } else {
+            if (s_active_wf == 6) snprintf(buf, sizeof(buf), "%u BPM", (unsigned)bpm);
+            else snprintf(buf, sizeof(buf), "%u", (unsigned)bpm);
+            lv_label_set_text(s_lbl_hr, buf);
+        }
     }
     if (s_lbl_batt) {
-        snprintf(buf, sizeof(buf), "%u%%", (unsigned)batt_pct);
-        lv_label_set_text(s_lbl_batt, buf);
+        if (batt_pct == 0) {
+            lv_label_set_text(s_lbl_batt, "--%");
+        } else {
+            snprintf(buf, sizeof(buf), "%u%%", (unsigned)batt_pct);
+            lv_label_set_text(s_lbl_batt, buf);
+        }
     }
     if (s_cmf_steps_arc) {
         uint32_t pct = (steps >= 10000) ? 100 : (steps * 100 / 10000);

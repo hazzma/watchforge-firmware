@@ -1082,12 +1082,8 @@ static void build_app_sys_confirm(lv_obj_t *scr) {
     (void)sys_confirm_cf_card_1;
     lv_obj_t *sys_confirm_cf_title_2 = ui_mk_label(scr, 36, 180, 338, 38, "POWER OFF?", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)sys_confirm_cf_title_2;
-    lv_obj_add_flag(sys_confirm_cf_title_2, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(sys_confirm_cf_title_2, power_off_confirm_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *sys_confirm_cf_body_3 = ui_mk_label(scr, 36, 226, 338, 26, "Confirm action", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)sys_confirm_cf_body_3;
-    lv_obj_add_flag(sys_confirm_cf_body_3, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(sys_confirm_cf_body_3, power_off_confirm_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *sys_confirm_cf_yes_4 = ui_mk_btn(scr, 36, 270, 160, 80, "CONFIRM", 0xFF453A, 0xFFFFFF, &ui_font_inter_med_28, 14);
     (void)sys_confirm_cf_yes_4;
     lv_obj_add_event_cb(sys_confirm_cf_yes_4, power_off_confirm_cb, LV_EVENT_CLICKED, NULL);

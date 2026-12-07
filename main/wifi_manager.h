@@ -32,6 +32,8 @@ typedef void (*wifi_status_cb_t)(wifi_mgr_state_t state, const char *ip_addr);
  * @brief Initialize Wi-Fi subsystem in Station mode (Non-blocking)
  */
 esp_err_t wifi_manager_init(void);
+bool wifi_manager_is_initialized(void);
+esp_err_t wifi_manager_deinit(void);
 
 /**
  * @brief Start fast asynchronous Wi-Fi scan
