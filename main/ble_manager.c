@@ -1,4 +1,6 @@
 #include "ble_manager.h"
+#include "diag_cli.h"
+#include "esp_timer.h"
 #include <string.h>
 #include <stdio.h>
 #include "esp_log.h"
@@ -26,6 +28,12 @@ static const ble_uuid16_t chr_wifi_uuid = BLE_UUID16_INIT(0xFFE4);
 static uint16_t s_telemetry_val_handle = 0;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static char s_device_name[32] = "WatchForge-S3";
+static bool s_screen_active = true;
+static bool s_fast_adv = true;
+static esp_timer_handle_t s_adv_slow_timer = NULL;
+static uint16_t s_neg_itvl = 0;
+static uint16_t s_neg_latency = 0;
+static uint16_t s_neg_sup_timeout = 0;
 
 static ble_time_sync_cb_t s_time_cb = NULL;
 static ble_notif_cb_t s_notif_cb = NULL;
@@ -160,7 +168,18 @@ static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
 
 static int ble_gap_event(struct ble_gap_event *event, void *arg);
 
-static void ble_advertise(void) {
+static void ble_advertise_mode(bool fast);
+
+static void adv_slow_timer_cb(void *arg) {
+    (void)arg;
+    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE && s_fast_adv) {
+        s_fast_adv = false;
+        ble_gap_adv_stop();
+        ble_advertise_mode(false);
+    }
+}
+
+static void ble_advertise_mode(bool fast) {
     struct ble_gap_adv_params adv_params;
     struct ble_hs_adv_fields fields;
     int rc;
@@ -180,15 +199,53 @@ static void ble_advertise(void) {
     memset(&adv_params, 0, sizeof(adv_params));
     adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
     adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-    adv_params.itvl_min = BLE_GAP_ADV_FAST_INTERVAL1_MIN;
-    adv_params.itvl_max = BLE_GAP_ADV_FAST_INTERVAL1_MAX;
+    if (fast) {
+        // 100 ms fast advertising (160 * 0.625ms)
+        adv_params.itvl_min = 160;
+        adv_params.itvl_max = 160;
+    } else {
+        // 1000-1500 ms slow advertising (1600..2400 * 0.625ms)
+        adv_params.itvl_min = 1600;
+        adv_params.itvl_max = 2400;
+    }
 
     rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER,
                            &adv_params, ble_gap_event, NULL);
     if (rc != 0) {
         ESP_LOGE(TAG, "Failed to start advertising; rc=%d", rc);
     } else {
-        ESP_LOGI(TAG, "BLE Advertising started as '%s' (Fast interval)", s_device_name);
+        diag_ram_log("BLE ADV started (%s)", fast ? "100ms fast" : "1000-1500ms slow");
+        if (fast && s_adv_slow_timer) {
+            esp_timer_stop(s_adv_slow_timer);
+            esp_timer_start_once(s_adv_slow_timer, 30000000ULL); // 30s
+        }
+    }
+}
+
+static void ble_advertise(void) {
+    s_fast_adv = true;
+    ble_advertise_mode(true);
+}
+
+static void ble_apply_conn_params(bool active) {
+    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return;
+    struct ble_gap_upd_params params = {0};
+    if (active) {
+        // 30-50 ms, latency 0
+        params.itvl_min = 24;
+        params.itvl_max = 40;
+        params.latency  = 0;
+        params.supervision_timeout = 400; // 4.0s
+    } else {
+        // 200 ms, latency 4, supervision timeout 6.0s (> (1+4)*200*2 = 2000ms)
+        params.itvl_min = 160;
+        params.itvl_max = 160;
+        params.latency  = 4;
+        params.supervision_timeout = 600; // 6.0s
+    }
+    int rc = ble_gap_update_params(s_conn_handle, &params);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        diag_ram_log("BLE update_params(%s) rc=%d", active ? "ACTIVE" : "OFF", rc);
     }
 }
 
@@ -197,16 +254,44 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0) {
                 s_conn_handle = event->connect.conn_handle;
-                ESP_LOGI(TAG, "BLE Companion App Connected! Conn Handle: %d", s_conn_handle);
+                struct ble_gap_conn_desc desc;
+                if (ble_gap_conn_find(s_conn_handle, &desc) == 0) {
+                    s_neg_itvl = desc.conn_itvl;
+                    s_neg_latency = desc.conn_latency;
+                    s_neg_sup_timeout = desc.supervision_timeout;
+                    ESP_LOGW(TAG, "BLE Connected: handle=%d itvl=%.2fms lat=%u to=%ums",
+                             s_conn_handle, desc.conn_itvl * 1.25f, desc.conn_latency, desc.supervision_timeout * 10);
+                    diag_ram_log("BLE CONN: itvl=%.2fms lat=%u to=%ums",
+                                 desc.conn_itvl * 1.25f, desc.conn_latency, desc.supervision_timeout * 10);
+                }
+                ble_apply_conn_params(s_screen_active);
             } else {
                 s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-                ble_advertise();
+                ble_advertise_mode(s_fast_adv);
             }
             return 0;
 
+        case BLE_GAP_EVENT_CONN_UPDATE: {
+            struct ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
+                s_neg_itvl = desc.conn_itvl;
+                s_neg_latency = desc.conn_latency;
+                s_neg_sup_timeout = desc.supervision_timeout;
+                ESP_LOGW(TAG, "BLE CONN_UPDATE status=%d: itvl=%.2fms lat=%u to=%ums",
+                         event->conn_update.status,
+                         desc.conn_itvl * 1.25f, desc.conn_latency, desc.supervision_timeout * 10);
+                diag_ram_log("BLE UPD(st=%d): itvl=%.2fms lat=%u to=%ums",
+                             event->conn_update.status,
+                             desc.conn_itvl * 1.25f, desc.conn_latency, desc.supervision_timeout * 10);
+            }
+            return 0;
+        }
+
         case BLE_GAP_EVENT_DISCONNECT:
-            ESP_LOGW(TAG, "BLE Companion App Disconnected (reason: %d)", event->disconnect.reason);
+            ESP_LOGW(TAG, "BLE Disconnected (reason: %d)", event->disconnect.reason);
+            diag_ram_log("BLE DISC reason=%d", event->disconnect.reason);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            s_neg_itvl = s_neg_latency = s_neg_sup_timeout = 0;
             ble_advertise();
             return 0;
 
@@ -253,6 +338,14 @@ esp_err_t ble_manager_init(const char *device_name) {
         s_device_name[sizeof(s_device_name) - 1] = '\0';
     }
 
+    if (!s_adv_slow_timer) {
+        const esp_timer_create_args_t adv_args = {
+            .callback = adv_slow_timer_cb,
+            .name = "ble_adv_slow"
+        };
+        esp_timer_create(&adv_args, &s_adv_slow_timer);
+    }
+
     esp_err_t ret = nimble_port_init();
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to init NimBLE port: %d", ret);
@@ -282,6 +375,25 @@ esp_err_t ble_manager_init(const char *device_name) {
 esp_err_t ble_manager_start_advertising(void) {
     ble_advertise();
     return ESP_OK;
+}
+
+void ble_manager_set_pairing_mode(void) {
+    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_adv_stop();
+        ble_advertise();
+    }
+}
+
+void ble_manager_set_screen_state(bool active) {
+    s_screen_active = active;
+    ble_apply_conn_params(active);
+}
+
+void ble_manager_get_conn_info(bool *connected, uint16_t *itvl_units, uint16_t *latency, uint16_t *sup_timeout_10ms) {
+    if (connected) *connected = (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
+    if (itvl_units) *itvl_units = s_neg_itvl;
+    if (latency) *latency = s_neg_latency;
+    if (sup_timeout_10ms) *sup_timeout_10ms = s_neg_sup_timeout;
 }
 
 bool ble_manager_is_connected(void) {

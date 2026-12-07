@@ -1,4 +1,5 @@
 #include "touch_cst9217.h"
+#include "pwr_manager.h"
 #include "display_co5300.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -141,12 +142,28 @@ static void touch_reinit_cmd_mode(void) {
     vTaskDelay(pdMS_TO_TICKS(20));
 }
 
+static volatile bool s_touch_paused = false;
+static volatile bool s_touch_is_parked = false;
+static SemaphoreHandle_t s_touch_wake_sem = NULL;
+
 static void touch_task(void *pvParameters) {
     printf("[TOUCH] Task running on Core 0 (Priority 3, 200Hz)\n");
     fflush(stdout);
     uint32_t fail_streak = 0;
 
     while (1) {
+        if (s_touch_paused) {
+            s_touch_is_parked = true;
+            if (s_touch_wake_sem) {
+                xSemaphoreTake(s_touch_wake_sem, portMAX_DELAY);
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(50));
+            }
+            s_touch_is_parked = false;
+            fail_streak = 0;
+            continue;
+        }
+
         uint16_t tx = 0, ty = 0;
         bool pressed = touch_read_internal(&tx, &ty);
 
@@ -170,6 +187,7 @@ static void touch_task(void *pvParameters) {
                 last_x = tx;
                 last_y = ty;
                 touch_pressed = true;
+                pwr_state_notify_activity();
             } else {
                 touch_pressed = false;
             }
@@ -225,6 +243,9 @@ esp_err_t touch_cst9217_init(void) {
     }
     if (!i2c_bus_mutex) {
         i2c_bus_mutex = xSemaphoreCreateMutex();
+    }
+    if (!s_touch_wake_sem) {
+        s_touch_wake_sem = xSemaphoreCreateBinary();
     }
 
     // Configure Touch INT Pin (GPIO 4) as Input with Pull-up
@@ -380,4 +401,69 @@ bool touch_read(uint16_t *x, uint16_t *y) {
     pressed = touch_pressed;
     xSemaphoreGive(touch_mutex);
     return pressed;
+}
+
+void touch_cst9217_sleep(void) {
+    s_touch_paused = true;
+    for (int i = 0; i < 10 && !s_touch_is_parked; i++) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (touch_mutex) {
+        xSemaphoreTake(touch_mutex, portMAX_DELAY);
+        touch_pressed = false;
+        xSemaphoreGive(touch_mutex);
+    }
+    if (cst9217_dev_handle && i2c_bus_mutex) {
+        if (xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            // CST9217 Deep Sleep command: 0xD105
+            uint8_t sleep_cmd[2] = {0xD1, 0x05};
+            i2c_master_transmit(cst9217_dev_handle, sleep_cmd, sizeof(sleep_cmd), pdMS_TO_TICKS(30));
+            xSemaphoreGive(i2c_bus_mutex);
+        }
+    }
+}
+
+void touch_cst9217_wake_rst_begin(void) {
+    // Drive INT (GPIO 4) HIGH, pulse RST (GPIO 3) LOW 20ms -> HIGH
+    // INT stays HIGH while display_wake_prepare() runs its 120ms Sleep Out delay in parallel!
+    gpio_config_t int_out_cfg = {
+        .pin_bit_mask = (1ULL << TOUCH_INT_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&int_out_cfg);
+    gpio_set_level(TOUCH_INT_PIN, 1);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
+    gpio_set_level(LCD_RST_PIN, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(LCD_RST_PIN, 1);
+}
+
+void touch_cst9217_wake_rst_finish(void) {
+    gpio_config_t int_in_cfg = {
+        .pin_bit_mask = (1ULL << TOUCH_INT_PIN),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&int_in_cfg);
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    if (cst9217_dev_handle && i2c_bus_mutex) {
+        if (xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            cst9217_write_reg(CST9217_REG_CMD_MODE, 0x01);
+            xSemaphoreGive(i2c_bus_mutex);
+        }
+    }
+}
+
+void touch_cst9217_resume_task(void) {
+    s_touch_paused = false;
+    if (s_touch_wake_sem) {
+        xSemaphoreGive(s_touch_wake_sem);
+    }
 }

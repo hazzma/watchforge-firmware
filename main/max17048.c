@@ -32,6 +32,31 @@ static uint16_t read_reg16(uint8_t reg) {
     return ((uint16_t)data[0] << 8) | data[1];
 }
 
+static void write_reg16(uint8_t reg, uint16_t val) {
+    if (!max17048_dev_handle) return;
+    uint8_t buf[3] = { reg, (uint8_t)(val >> 8), (uint8_t)(val & 0xFF) };
+    if (i2c_bus_mutex && xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
+    i2c_master_transmit(max17048_dev_handle, buf, sizeof(buf), pdMS_TO_TICKS(10));
+    if (i2c_bus_mutex) xSemaphoreGive(i2c_bus_mutex);
+}
+
+void max17048_set_alert_threshold(uint8_t pct) {
+    if (!max17048_detected) return;
+    if (pct < 1) pct = 1;
+    if (pct > 32) pct = 32;
+    uint16_t cfg = read_reg16(0x0C);
+    cfg = (uint16_t)((cfg & ~0x001F) | ((32 - pct) & 0x1F));
+    cfg &= ~0x0020; // Clear ALRT bit
+    write_reg16(0x0C, cfg);
+}
+
+void max17048_clear_alert(void) {
+    if (!max17048_detected) return;
+    uint16_t cfg = read_reg16(0x0C);
+    cfg &= ~0x0020;
+    write_reg16(0x0C, cfg);
+}
+
 esp_err_t max17048_init(void) {
     if (!i2c_bus_handle) {
         ESP_LOGW(TAG, "I2C bus not ready for MAX17048");
@@ -49,14 +74,17 @@ esp_err_t max17048_init(void) {
 
     uint16_t ver = read_reg16(0x08); // Version register
     max17048_detected = (ver > 0);
+    if (max17048_detected) {
+        max17048_set_alert_threshold(15); // 15% low battery ALRT
+    }
     ESP_LOGI(TAG, "MAX17048 Fuel Gauge: %s (Ver: 0x%04X)", max17048_detected ? "FOUND (0x36)" : "NOT DETECTED", ver);
     return ESP_OK;
 }
 
 bool max17048_read(float *voltage, float *soc) {
     if (!max17048_detected) {
-        *voltage = 3.85f;
-        *soc = 88.0f;
+        *voltage = 0.0f;
+        *soc = 0.0f;
         return false;
     }
 

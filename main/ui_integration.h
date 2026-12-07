@@ -32,6 +32,8 @@ bool ui_is_display_sleeping(void);
 bool ui_is_on_home(void);
 void ui_sleep_screen(void);
 void ui_wake_screen(void);
+void ui_suspend_for_sleep(void);
+void ui_resume_and_render_first_frame(void);
 void ui_open_power_confirm(void);
 void ui_power_off_now(void);
 void ui_update_imu(float ax_g, float ay_g);

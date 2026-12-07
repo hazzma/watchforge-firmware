@@ -37,6 +37,9 @@ static uint8_t            s_cur_batt = 88;
 
 SemaphoreHandle_t lvgl_mutex = NULL;
 static lv_obj_t *fps_label = NULL;
+static esp_timer_handle_t s_tick_timer = NULL;
+static SemaphoreHandle_t s_lvgl_wake_sem = NULL;
+static volatile bool s_lvgl_parked = false;
 
 // Navigation tile mapping (Watch OS v2: 5-tile around Home):
 // Launcher is (0, 1), Home Watchface is (1, 1), Widgets is (2, 1)
@@ -496,7 +499,13 @@ static void lvgl_display_task(void *pvParameters) {
 
     while (1) {
         if (!lvgl_ready || s_display_sleeping) {
-            vTaskDelay(pdMS_TO_TICKS(s_display_sleeping ? 50 : 10));
+            if (s_display_sleeping && s_lvgl_wake_sem) {
+                s_lvgl_parked = true;
+                xSemaphoreTake(s_lvgl_wake_sem, portMAX_DELAY);
+                s_lvgl_parked = false;
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
             continue;
         }
 
@@ -674,14 +683,17 @@ void ui_integration_init(void) {
     // 2. Initialize LVGL Core
     lv_init();
 
+    if (!s_lvgl_wake_sem) {
+        s_lvgl_wake_sem = xSemaphoreCreateBinary();
+    }
+
     // High-Resolution 1ms Periodic Tick Timer for LVGL
     const esp_timer_create_args_t tick_timer_args = {
         .callback = &lv_tick_task,
         .name = "lv_tick_timer"
     };
-    esp_timer_handle_t tick_timer;
-    esp_timer_create(&tick_timer_args, &tick_timer);
-    esp_timer_start_periodic(tick_timer, 1000); // 1ms
+    esp_timer_create(&tick_timer_args, &s_tick_timer);
+    esp_timer_start_periodic(s_tick_timer, 1000); // 1ms
 
     // 3. Allocate Double Buffers strictly in Internal DMA RAM for ultra-low latency & zero-copy QSPI DMA
     int lines = LVGL_BUF_LINES;
@@ -861,19 +873,49 @@ bool ui_is_on_home(void) {
     return lv_tileview_get_tile_act(ui_main_tileview) == ui_tile_home_obj;
 }
 
+void ui_suspend_for_sleep(void) {
+    if (!lvgl_ready) return;
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        lv_anim_del_all();
+        lv_timer_enable(false);
+        s_display_sleeping = true;
+        xSemaphoreGive(lvgl_mutex);
+    } else {
+        s_display_sleeping = true;
+    }
+    if (s_tick_timer) {
+        esp_timer_stop(s_tick_timer);
+    }
+    for (int i = 0; i < 20 && !s_lvgl_parked; i++) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
+void ui_resume_and_render_first_frame(void) {
+    if (!lvgl_ready) return;
+    if (s_tick_timer) {
+        esp_timer_start_periodic(s_tick_timer, 1000);
+    }
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_display_sleeping = false;
+        lv_timer_enable(true);
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(NULL); // Render Frame 1 to GRAM BEFORE Display ON
+        xSemaphoreGive(lvgl_mutex);
+    } else {
+        s_display_sleeping = false;
+    }
+    if (s_lvgl_wake_sem) {
+        xSemaphoreGive(s_lvgl_wake_sem);
+    }
+}
+
 void ui_sleep_screen(void) {
-    if (!lvgl_ready || s_display_sleeping) return;
-    s_display_sleeping = true;
-    vTaskDelay(pdMS_TO_TICKS(60));
-    display_sleep_enter();
-    pwr_manager_set_mode(PWR_MODE_ECO);
+    pwr_state_request_off("ui");
 }
 
 void ui_wake_screen(void) {
-    if (!lvgl_ready || !s_display_sleeping) return;
-    pwr_manager_set_mode(PWR_MODE_PERFORMANCE);
-    display_sleep_exit();
-    s_display_sleeping = false;
+    pwr_state_request_on("ui");
 }
 
 void ui_open_power_confirm(void) {

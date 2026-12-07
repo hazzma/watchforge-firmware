@@ -10,38 +10,65 @@ extern "C" {
 #endif
 
 typedef enum {
-    PWR_MODE_PERFORMANCE = 0, // 240 MHz - Highest frame rate & instant responsiveness
-    PWR_MODE_BALANCED    = 1, // 160 MHz - Smooth 60 FPS with optimal power consumption
-    PWR_MODE_ECO         = 2  // 80 MHz  - Battery Saver mode (saves ~60% CPU power)
+    PWR_MODE_PERFORMANCE = 0, // 240 MHz max
+    PWR_MODE_BALANCED    = 1, // 160 MHz max
+    PWR_MODE_ECO         = 2  // 80 MHz max
 } pwr_mode_t;
 
-/**
- * @brief Initialize Power Management subsystem
- */
+typedef enum {
+    PWR_STATE_ACTIVE = 0,     // Screen ON: CPU_FREQ_MAX + NO_LIGHT_SLEEP held
+    PWR_STATE_DIM    = 1,     // 5s before timeout: brightness 20%, locks still held
+    PWR_STATE_OFF    = 2      // Screen OFF: locks released, auto light sleep active
+} power_state_t;
+
+typedef enum {
+    PWR_LOCK_AUDIO = 0,
+    PWR_LOCK_ALARM,
+    PWR_LOCK_WIFI_OTA,
+    PWR_LOCK_HR,
+    PWR_LOCK_BLE_SYNC,
+    PWR_LOCK_USB,
+    PWR_LOCK_COUNT
+} pwr_lock_id_t;
+
+typedef struct {
+    void (*on_enter_dim)(uint8_t dim_brightness);
+    void (*on_exit_dim)(uint8_t active_brightness);
+    void (*on_enter_off)(void);
+    void (*on_exit_off)(const char *reason, uint8_t target_brightness);
+    void (*on_nvs_flush_before_off)(void);
+} pwr_state_callbacks_t;
+
 esp_err_t pwr_manager_init(void);
-
-/**
- * @brief Dynamically set CPU frequency mode (Non-blocking, instant)
- *
- * @param mode Target power mode
- * @return ESP_OK on success
- */
 esp_err_t pwr_manager_set_mode(pwr_mode_t mode);
-
-/**
- * @brief Get current power mode enum
- */
 pwr_mode_t pwr_manager_get_mode(void);
-
-/**
- * @brief Get real measured CPU frequency in MHz (e.g. 80, 160, 240)
- */
 uint32_t pwr_manager_get_cpu_freq_mhz(void);
-
-/**
- * @brief Get string description of current power mode
- */
 const char* pwr_manager_get_mode_str(void);
+
+// Single-owner power_state machine (Fase 1.2 & 1.9)
+void pwr_state_init(const pwr_state_callbacks_t *cbs);
+power_state_t pwr_state_get(void);
+const char *pwr_state_str(power_state_t st);
+void pwr_state_notify_activity(void);
+void pwr_state_request_off(const char *reason);
+void pwr_state_request_on(const char *reason);
+
+// Temporary NO_LIGHT_SLEEP locks
+void pwr_lock_acquire(pwr_lock_id_t id);
+void pwr_lock_release(pwr_lock_id_t id);
+bool pwr_lock_is_held(pwr_lock_id_t id);
+void pwr_update_usb_lock(bool usb_present, bool usb_forced_off);
+
+// Screen timeout (10/15/30/60s, default 15s, dim 5s prior) & brightness + NVS 2s debounce
+void pwr_set_screen_timeout_sec(uint16_t sec);
+uint16_t pwr_get_screen_timeout_sec(void);
+void pwr_set_active_brightness(uint8_t level);
+uint8_t pwr_get_active_brightness(void);
+void pwr_nvs_mark_dirty(bool animating_or_swiping);
+void pwr_nvs_flush_now(void);
+
+// Wakeup latency metric (button/event to first frame)
+uint32_t pwr_get_last_wake_latency_us(void);
 
 #ifdef __cplusplus
 }

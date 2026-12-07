@@ -9,5 +9,7 @@
 
 esp_err_t max17048_init(void);
 bool max17048_read(float *voltage, float *soc);
+void max17048_set_alert_threshold(uint8_t pct);
+void max17048_clear_alert(void);
 
 #endif // MAX17048_H

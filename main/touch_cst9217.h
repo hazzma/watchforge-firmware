@@ -20,5 +20,9 @@ extern SemaphoreHandle_t i2c_bus_mutex;
 void touch_cst9217_hw_reset(void);
 esp_err_t touch_cst9217_init(void);
 bool touch_read(uint16_t *x, uint16_t *y);
+void touch_cst9217_sleep(void);
+void touch_cst9217_wake_rst_begin(void);
+void touch_cst9217_wake_rst_finish(void);
+void touch_cst9217_resume_task(void);
 
 #endif // TOUCH_CST9217_H

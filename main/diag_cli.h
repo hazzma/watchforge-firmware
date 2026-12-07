@@ -14,6 +14,8 @@ extern "C" {
  * Commands: pm, wake, batt, heap, tasks, usb on|off, ramlog, help
  */
 void diag_cli_init(void);
+void diag_cli_suspend(void);
+void diag_cli_resume(void);
 
 /**
  * @brief Append a timestamped line to the RAM ring buffer (safe during light sleep).

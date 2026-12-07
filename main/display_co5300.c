@@ -204,22 +204,52 @@ void display_sleep_enter(void) {
     if (!spi_dev || s_display_sleeping) return;
     s_display_sleeping = true;
     display_wait_flush_done();
-    write_cmd(0x28); // Display OFF
+    write_cmd_data8(0x51, 0x00); // Brightness 0 first
+    write_cmd(0x28);             // Display OFF
     vTaskDelay(pdMS_TO_TICKS(20));
-    write_cmd(0x10); // Sleep IN
+    write_cmd(0x10);             // Sleep IN
     vTaskDelay(pdMS_TO_TICKS(120));
-    ESP_LOGI(TAG, "CO5300 AMOLED entered Sleep Mode");
+    gpio_intr_disable(LCD_TE_PIN); // Stop TE interrupts during sleep
+}
+
+void display_wake_prepare(void) {
+    if (!spi_dev) return;
+    write_cmd(0x11); // Sleep OUT (CO5300 datasheet: 120ms)
+    vTaskDelay(pdMS_TO_TICKS(120));
+    write_cmd_data8(0xFE, 0x00);
+    write_cmd_data8(0xC4, 0x80); // Quad SPI mode
+    write_cmd_data8(0x3A, 0x55); // 16-bit RGB565
+    write_cmd_data8(0x53, 0x20); // CTRL Display1
+    write_cmd_data8(0x63, 0xFF); // HBM Max
+    write_cmd_data8(0x51, 0x00); // Keep brightness 0 until Frame 1 is rendered
+    write_cmd_data8(0x58, 0x00); // Contrast Off
+    write_cmd_data8(0x35, 0x00); // TE Mode 0
+    s_display_sleeping = false;
+    gpio_intr_enable(LCD_TE_PIN);
+}
+
+void display_wake_display_on(uint8_t target_brightness) {
+    if (!spi_dev) return;
+    s_saved_brightness = target_brightness;
+    write_cmd(0x29); // Display ON after Frame 1 is already in GRAM
+    vTaskDelay(pdMS_TO_TICKS(10));
+    for (int step = 1; step <= 4; step++) {
+        uint8_t b = (uint8_t)((target_brightness * step) / 4);
+        write_cmd_data8(0x51, b);
+        if (step < 4) vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
+void display_set_brightness_immediate(uint8_t level) {
+    if (!spi_dev || s_display_sleeping) return;
+    s_saved_brightness = level;
+    write_cmd_data8(0x51, level);
 }
 
 void display_sleep_exit(void) {
     if (!spi_dev || !s_display_sleeping) return;
-    write_cmd(0x11); // Sleep OUT
-    vTaskDelay(pdMS_TO_TICKS(120));
-    write_cmd(0x29); // Display ON
-    vTaskDelay(pdMS_TO_TICKS(20));
-    write_cmd_data8(0x51, s_saved_brightness);
-    s_display_sleeping = false;
-    ESP_LOGI(TAG, "CO5300 AMOLED exited Sleep Mode (brightness=0x%02X)", s_saved_brightness);
+    display_wake_prepare();
+    display_wake_display_on(s_saved_brightness);
 }
 
 bool display_is_sleeping(void) {
