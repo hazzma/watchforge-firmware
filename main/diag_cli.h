@@ -1,0 +1,42 @@
+#ifndef DIAG_CLI_H
+#define DIAG_CLI_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_sleep.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief Initialize Fase 0.2 diagnostic serial CLI & RAM sleep log buffer.
+ * Commands: pm, wake, batt, heap, tasks, usb on|off, ramlog, help
+ */
+void diag_cli_init(void);
+
+/**
+ * @brief Append a timestamped line to the RAM ring buffer (safe during light sleep).
+ */
+void diag_ram_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/**
+ * @brief Print all buffered RAM log entries to stdout and clear the buffer.
+ */
+void diag_ram_log_dump(void);
+
+/**
+ * @brief Record a wakeup event by cause (for wakeups/min telemetry).
+ */
+void diag_record_wakeup(esp_sleep_wakeup_cause_t cause);
+
+/**
+ * @brief Returns true if user issued `usb off` to allow light sleep while USB is plugged.
+ */
+bool diag_usb_is_forced_off(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // DIAG_CLI_H

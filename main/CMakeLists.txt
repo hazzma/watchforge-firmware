@@ -11,6 +11,7 @@ idf_component_register(
         "wifi_manager.c"
         "ble_manager.c"
         "pwr_manager.c"
+        "diag_cli.c"
         ${UI_SRCS}
     INCLUDE_DIRS
         "."

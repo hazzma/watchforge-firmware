@@ -18,6 +18,7 @@
 #include "lsm6dso.h"
 #include "ui_integration.h"
 #include "wifi_manager.h"
+#include "diag_cli.h"
 #include "ble_manager.h"
 #include "pwr_manager.h"
 
@@ -337,6 +338,8 @@ void app_main(void) {
         NULL,
         0 // Pinned to Core 0
     );
+
+    diag_cli_init();
 
     printf("Initialization complete. Running multi-core tasks.\n");
 }
