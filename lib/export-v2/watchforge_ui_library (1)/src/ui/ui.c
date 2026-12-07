@@ -23,6 +23,7 @@
 void ui_event_widget_1788368692619(lv_event_t * e);
 void ui_event_widget_1788446254269_navbar(lv_event_t * e);
 void ui_event_screen_1784282057501_screen(lv_event_t * e);
+void ui_tileview_control_gesture_cb_screen_1784282057501(lv_event_t * e);
 void ui_tileview_scroll_cb_screen_1784282057501(lv_event_t * e);
 void ui_event_proxy_widget_1788372031828_7(lv_event_t * e);
 void ui_event_proxy_widget_1788372031828_29(lv_event_t * e);
@@ -74,11 +75,6 @@ lv_obj_t *ui_screen_1784282057501_tile_0_1 = NULL;
 lv_obj_t *ui_csplit_1784713731846_hour;
 lv_obj_t *ui_csplit_1784713731846_min;
 lv_obj_t *ui_widget_1784714134494;
-lv_obj_t *ui_sbsplit_1784791335829_clock;
-lv_obj_t *ui_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_sbsplit_1784791335829_battery;
-lv_obj_t *ui_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_sbsplit_1784791335829_battery_lbl;
 lv_obj_t *ui_widget_1788150637703_1;
 lv_obj_t *ui_widget_1788150637703_2;
 lv_obj_t *ui_widget_1788150637703_3;
@@ -126,6 +122,11 @@ lv_obj_t *ui_widget_1788368973054;
 lv_obj_t *ui_widget_1788369001033;
 lv_obj_t *ui_widget_1788369031316;
 lv_obj_t *ui_widget_1788446254269;
+lv_obj_t *ui_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1784282057501_screen_init(void) {
     ui_screen_1784282057501 = lv_obj_create(NULL);
@@ -146,7 +147,7 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_scrollbar_mode(ui_screen_1784282057501_tileview, LV_SCROLLBAR_MODE_OFF);
 
     // Page: Main Page (grid undefined, undefined) → col=1, row=1
-    ui_screen_1784282057501_tile_1_1 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 1, 1, LV_DIR_LEFT | LV_DIR_RIGHT | LV_DIR_TOP);
+    ui_screen_1784282057501_tile_1_1 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 1, 1, LV_DIR_HOR | LV_DIR_VER);
     lv_obj_clear_flag(ui_screen_1784282057501_tile_1_1, LV_OBJ_FLAG_SCROLLABLE);
     parent = ui_screen_1784282057501_tile_1_1;
     ui_csplit_1784713731846_hour = lv_label_create(parent);
@@ -158,7 +159,7 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_csplit_1784713731846_hour, &ui_font_montserrat_118, LV_PART_MAIN);
     lv_obj_set_width(ui_csplit_1784713731846_hour, 190);
     lv_obj_set_height(ui_csplit_1784713731846_hour, 152);
-    lv_obj_set_pos(ui_csplit_1784713731846_hour, 104, 110);
+    lv_obj_set_pos(ui_csplit_1784713731846_hour, 116, 112);
     ui_csplit_1784713731846_min = lv_label_create(parent);
     lv_obj_clear_flag(ui_csplit_1784713731846_min, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_csplit_1784713731846_min, "09");
@@ -179,89 +180,17 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1784714134494, 172);
     lv_obj_set_height(ui_widget_1784714134494, 46);
     lv_obj_set_pos(ui_widget_1784714134494, 118, 318);
-    ui_sbsplit_1784791335829_clock = lv_label_create(parent);
-    lv_label_set_text(ui_sbsplit_1784791335829_clock, "10:09");
-    lv_obj_set_style_text_color(ui_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
-    lv_obj_set_width(ui_sbsplit_1784791335829_clock, 50);
-    lv_obj_set_height(ui_sbsplit_1784791335829_clock, 24);
-    lv_obj_set_pos(ui_sbsplit_1784791335829_clock, 80, 4);
-    // -- Status Wi-Fi Indicator --
-    ui_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_sbsplit_1784791335829_wifi, 242, -6);
-    // -- Status Battery Pill Badge --
-    ui_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-
-    // 1. Percentage Text Label
-    ui_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
-
-    // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
-
-    // 3. Battery Inner Fill Level (Bar)
-    ui_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_sbsplit_1784791335829_battery, 268, 4);
-    ui_widget_1788446254269 = lv_obj_create(parent);
-    lv_obj_add_flag(ui_widget_1788446254269, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(ui_widget_1788446254269, LV_OBJ_FLAG_FLOATING);
-    lv_obj_clear_flag(ui_widget_1788446254269, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(ui_widget_1788446254269, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_set_ext_click_area(ui_widget_1788446254269, 15);
-    lv_obj_set_style_bg_color(ui_widget_1788446254269, lv_color_hex(0xCBD5E1), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788446254269, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788446254269, 3, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788446254269, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_widget_1788446254269, 0, LV_PART_MAIN);
-    lv_obj_add_event_cb(ui_widget_1788446254269, ui_event_widget_1788446254269_navbar, LV_EVENT_ALL, NULL);
-    lv_obj_set_width(ui_widget_1788446254269, 140);
-    lv_obj_set_height(ui_widget_1788446254269, 6);
-    lv_obj_align(ui_widget_1788446254269, LV_ALIGN_BOTTOM_MID, 0, -8);
-    lv_obj_move_foreground(ui_widget_1788446254269);
     // Page: Page (1, 0) (grid 1, 0) → col=2, row=1
-    ui_screen_1784282057501_tile_2_1 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 2, 1, LV_DIR_LEFT | LV_DIR_RIGHT);
+    ui_screen_1784282057501_tile_2_1 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 2, 1, LV_DIR_HOR);
     lv_obj_clear_flag(ui_screen_1784282057501_tile_2_1, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(ui_screen_1784282057501_tile_2_1, ui_tileview_control_gesture_cb_screen_1784282057501, LV_EVENT_GESTURE, ui_screen_1784282057501_tileview);
     parent = ui_screen_1784282057501_tile_2_1;
     ui_widget_1788150637703_1 = lv_obj_create(parent);
     lv_obj_clear_flag(ui_widget_1788150637703_1, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(ui_widget_1788150637703_1, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(ui_widget_1788150637703_1, lv_color_hex(0x0C101C), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(ui_widget_1788150637703_1, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_widget_1788150637703_1, 0, LV_PART_MAIN);
     lv_obj_set_style_border_color(ui_widget_1788150637703_1, lv_color_hex(0x2a1c4a), LV_PART_MAIN);
     lv_obj_set_style_border_width(ui_widget_1788150637703_1, 1, LV_PART_MAIN);
     lv_obj_set_style_radius(ui_widget_1788150637703_1, 22, LV_PART_MAIN);
@@ -270,13 +199,13 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788150637703_1, 40, 128);
     // -- Smart Bake: pre-rendered rect (zero CPU math on ESP32-S3) --
     ui_widget_1788150637703_2 = lv_img_create(parent);
-    lv_img_set_src(ui_widget_1788150637703_2, &ui_baked_rect_album_art_7703_2);
+    lv_img_set_src(ui_widget_1788150637703_2, &ui_baked_rect_widget_1788150637703_2);
     lv_obj_clear_flag(ui_widget_1788150637703_2, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(ui_widget_1788150637703_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_width(ui_widget_1788150637703_2, 68);
     lv_obj_set_height(ui_widget_1788150637703_2, 68);
     lv_obj_set_pos(ui_widget_1788150637703_2, 60, 146);
-    ui_widget_1788150637703_3 = lv_label_create(parent);
+    ui_widget_1788150637703_3 = lv_label_create(ui_widget_1788150637703_1);
     lv_obj_clear_flag(ui_widget_1788150637703_3, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788150637703_3, "Midnight City");
     lv_obj_set_style_text_color(ui_widget_1788150637703_3, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
@@ -285,8 +214,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788150637703_3, &ui_font_montserrat_14, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788150637703_3, 210);
     lv_obj_set_height(ui_widget_1788150637703_3, 24);
-    lv_obj_set_pos(ui_widget_1788150637703_3, 140, 150);
-    ui_widget_1788150637703_4 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788150637703_3, 100, 22);
+    ui_widget_1788150637703_4 = lv_label_create(ui_widget_1788150637703_1);
     lv_obj_clear_flag(ui_widget_1788150637703_4, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788150637703_4, "M83 - Hurry Up, We're Dreaming");
     lv_obj_set_style_text_color(ui_widget_1788150637703_4, lv_color_hex(0x8B5CF6), LV_PART_MAIN);
@@ -295,7 +224,7 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788150637703_4, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788150637703_4, 210);
     lv_obj_set_height(ui_widget_1788150637703_4, 20);
-    lv_obj_set_pos(ui_widget_1788150637703_4, 140, 176);
+    lv_obj_set_pos(ui_widget_1788150637703_4, 100, 48);
     ui_widget_1788150637703_5 = lv_slider_create(parent);
     lv_slider_set_range(ui_widget_1788150637703_5, 0, 100);
     lv_slider_set_value(ui_widget_1788150637703_5, 42, LV_ANIM_OFF);
@@ -305,7 +234,7 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1788150637703_5, 290);
     lv_obj_set_height(ui_widget_1788150637703_5, 18);
     lv_obj_set_pos(ui_widget_1788150637703_5, 60, 230);
-    ui_widget_1788150637703_6 = lv_label_create(parent);
+    ui_widget_1788150637703_6 = lv_label_create(ui_widget_1788150637703_1);
     lv_obj_clear_flag(ui_widget_1788150637703_6, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788150637703_6, "1:48");
     lv_obj_set_style_text_color(ui_widget_1788150637703_6, lv_color_hex(0x475569), LV_PART_MAIN);
@@ -314,8 +243,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788150637703_6, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788150637703_6, 60);
     lv_obj_set_height(ui_widget_1788150637703_6, 16);
-    lv_obj_set_pos(ui_widget_1788150637703_6, 60, 252);
-    ui_widget_1788150637703_7 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788150637703_6, 20, 124);
+    ui_widget_1788150637703_7 = lv_label_create(ui_widget_1788150637703_1);
     lv_obj_clear_flag(ui_widget_1788150637703_7, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788150637703_7, "4:04");
     lv_obj_set_style_text_color(ui_widget_1788150637703_7, lv_color_hex(0x475569), LV_PART_MAIN);
@@ -324,7 +253,7 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788150637703_7, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788150637703_7, 60);
     lv_obj_set_height(ui_widget_1788150637703_7, 16);
-    lv_obj_set_pos(ui_widget_1788150637703_7, 290, 252);
+    lv_obj_set_pos(ui_widget_1788150637703_7, 250, 124);
     ui_widget_1788150661250 = lv_img_create(parent);
     lv_img_set_src(ui_widget_1788150661250, &ui_icon_next);
     lv_obj_set_width(ui_widget_1788150661250, 36);
@@ -341,21 +270,23 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_height(ui_widget_1788153643049, 36);
     lv_obj_set_pos(ui_widget_1788153643049, 182, 292);
     // Page: Page (2, 0) (grid 2, 0) → col=3, row=1
-    ui_screen_1784282057501_tile_3_1 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 3, 1, LV_DIR_LEFT);
+    ui_screen_1784282057501_tile_3_1 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 3, 1, LV_DIR_HOR);
     lv_obj_clear_flag(ui_screen_1784282057501_tile_3_1, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(ui_screen_1784282057501_tile_3_1, ui_tileview_control_gesture_cb_screen_1784282057501, LV_EVENT_GESTURE, ui_screen_1784282057501_tileview);
     parent = ui_screen_1784282057501_tile_3_1;
     ui_widget_1788153673036_1 = lv_obj_create(parent);
     lv_obj_clear_flag(ui_widget_1788153673036_1, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(ui_widget_1788153673036_1, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(ui_widget_1788153673036_1, lv_color_hex(0x160D14), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(ui_widget_1788153673036_1, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_widget_1788153673036_1, 0, LV_PART_MAIN);
     lv_obj_set_style_border_color(ui_widget_1788153673036_1, lv_color_hex(0x4a131c), LV_PART_MAIN);
     lv_obj_set_style_border_width(ui_widget_1788153673036_1, 1, LV_PART_MAIN);
     lv_obj_set_style_radius(ui_widget_1788153673036_1, 20, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_1, 330);
     lv_obj_set_height(ui_widget_1788153673036_1, 140);
     lv_obj_set_pos(ui_widget_1788153673036_1, 40, 80);
-    ui_widget_1788153673036_2 = lv_label_create(parent);
+    ui_widget_1788153673036_2 = lv_label_create(ui_widget_1788153673036_1);
     lv_obj_clear_flag(ui_widget_1788153673036_2, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_2, "HEART RATE");
     lv_obj_set_style_text_color(ui_widget_1788153673036_2, lv_color_hex(0xF43F5E), LV_PART_MAIN);
@@ -364,8 +295,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_2, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_2, 200);
     lv_obj_set_height(ui_widget_1788153673036_2, 20);
-    lv_obj_set_pos(ui_widget_1788153673036_2, 60, 94);
-    ui_widget_1788153673036_3 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788153673036_2, 20, 14);
+    ui_widget_1788153673036_3 = lv_label_create(ui_widget_1788153673036_1);
     lv_obj_clear_flag(ui_widget_1788153673036_3, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_3, "78");
     lv_obj_set_style_text_color(ui_widget_1788153673036_3, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
@@ -374,8 +305,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_3, &ui_font_montserrat_48, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_3, 120);
     lv_obj_set_height(ui_widget_1788153673036_3, 48);
-    lv_obj_set_pos(ui_widget_1788153673036_3, 60, 116);
-    ui_widget_1788153673036_4 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788153673036_3, 20, 36);
+    ui_widget_1788153673036_4 = lv_label_create(ui_widget_1788153673036_1);
     lv_obj_clear_flag(ui_widget_1788153673036_4, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_4, "BPM");
     lv_obj_set_style_text_color(ui_widget_1788153673036_4, lv_color_hex(0xF43F5E), LV_PART_MAIN);
@@ -384,8 +315,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_4, &ui_font_montserrat_14, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_4, 60);
     lv_obj_set_height(ui_widget_1788153673036_4, 24);
-    lv_obj_set_pos(ui_widget_1788153673036_4, 186, 136);
-    ui_widget_1788153673036_5 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788153673036_4, 146, 56);
+    ui_widget_1788153673036_5 = lv_label_create(ui_widget_1788153673036_1);
     lv_obj_clear_flag(ui_widget_1788153673036_5, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_5, "Resting: 62 BPM - Normal Sinus");
     lv_obj_set_style_text_color(ui_widget_1788153673036_5, lv_color_hex(0x94A3B8), LV_PART_MAIN);
@@ -394,16 +325,16 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_5, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_5, 280);
     lv_obj_set_height(ui_widget_1788153673036_5, 20);
-    lv_obj_set_pos(ui_widget_1788153673036_5, 60, 176);
+    lv_obj_set_pos(ui_widget_1788153673036_5, 20, 96);
     // -- Smart Bake: pre-rendered rect (zero CPU math on ESP32-S3) --
     ui_widget_1788153673036_6 = lv_img_create(parent);
-    lv_img_set_src(ui_widget_1788153673036_6, &ui_baked_rect_card_spo2_bg_3036_6);
+    lv_img_set_src(ui_widget_1788153673036_6, &ui_baked_rect_widget_1788153673036_6);
     lv_obj_clear_flag(ui_widget_1788153673036_6, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(ui_widget_1788153673036_6, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_width(ui_widget_1788153673036_6, 156);
     lv_obj_set_height(ui_widget_1788153673036_6, 104);
     lv_obj_set_pos(ui_widget_1788153673036_6, 40, 234);
-    ui_widget_1788153673036_7 = lv_label_create(parent);
+    ui_widget_1788153673036_7 = lv_label_create(ui_widget_1788153673036_6);
     lv_obj_clear_flag(ui_widget_1788153673036_7, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_7, "SpO2 BLOOD");
     lv_obj_set_style_text_color(ui_widget_1788153673036_7, lv_color_hex(0x06B6D4), LV_PART_MAIN);
@@ -412,8 +343,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_7, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_7, 130);
     lv_obj_set_height(ui_widget_1788153673036_7, 18);
-    lv_obj_set_pos(ui_widget_1788153673036_7, 54, 244);
-    ui_widget_1788153673036_8 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788153673036_7, 14, 10);
+    ui_widget_1788153673036_8 = lv_label_create(ui_widget_1788153673036_6);
     lv_obj_clear_flag(ui_widget_1788153673036_8, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_8, "98%");
     lv_obj_set_style_text_color(ui_widget_1788153673036_8, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
@@ -422,8 +353,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_8, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_8, 130);
     lv_obj_set_height(ui_widget_1788153673036_8, 36);
-    lv_obj_set_pos(ui_widget_1788153673036_8, 54, 266);
-    ui_widget_1788153673036_9 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788153673036_8, 14, 32);
+    ui_widget_1788153673036_9 = lv_label_create(ui_widget_1788153673036_6);
     lv_obj_clear_flag(ui_widget_1788153673036_9, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_9, "Optimal Level");
     lv_obj_set_style_text_color(ui_widget_1788153673036_9, lv_color_hex(0x10B981), LV_PART_MAIN);
@@ -432,16 +363,16 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_9, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_9, 130);
     lv_obj_set_height(ui_widget_1788153673036_9, 18);
-    lv_obj_set_pos(ui_widget_1788153673036_9, 54, 306);
+    lv_obj_set_pos(ui_widget_1788153673036_9, 14, 72);
     // -- Smart Bake: pre-rendered rect (zero CPU math on ESP32-S3) --
     ui_widget_1788153673036_10 = lv_img_create(parent);
-    lv_img_set_src(ui_widget_1788153673036_10, &ui_baked_rect_card_stress_bg_3036_10);
+    lv_img_set_src(ui_widget_1788153673036_10, &ui_baked_rect_widget_1788153673036_10);
     lv_obj_clear_flag(ui_widget_1788153673036_10, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(ui_widget_1788153673036_10, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_width(ui_widget_1788153673036_10, 156);
     lv_obj_set_height(ui_widget_1788153673036_10, 104);
     lv_obj_set_pos(ui_widget_1788153673036_10, 214, 234);
-    ui_widget_1788153673036_11 = lv_label_create(parent);
+    ui_widget_1788153673036_11 = lv_label_create(ui_widget_1788153673036_10);
     lv_obj_clear_flag(ui_widget_1788153673036_11, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_11, "STRESS LVL");
     lv_obj_set_style_text_color(ui_widget_1788153673036_11, lv_color_hex(0xF59E0B), LV_PART_MAIN);
@@ -450,8 +381,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_11, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_11, 130);
     lv_obj_set_height(ui_widget_1788153673036_11, 18);
-    lv_obj_set_pos(ui_widget_1788153673036_11, 228, 244);
-    ui_widget_1788153673036_12 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788153673036_11, 14, 10);
+    ui_widget_1788153673036_12 = lv_label_create(ui_widget_1788153673036_10);
     lv_obj_clear_flag(ui_widget_1788153673036_12, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_12, "28");
     lv_obj_set_style_text_color(ui_widget_1788153673036_12, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
@@ -460,8 +391,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_12, &ui_font_montserrat_24, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_12, 130);
     lv_obj_set_height(ui_widget_1788153673036_12, 36);
-    lv_obj_set_pos(ui_widget_1788153673036_12, 228, 266);
-    ui_widget_1788153673036_13 = lv_label_create(parent);
+    lv_obj_set_pos(ui_widget_1788153673036_12, 14, 32);
+    ui_widget_1788153673036_13 = lv_label_create(ui_widget_1788153673036_10);
     lv_obj_clear_flag(ui_widget_1788153673036_13, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788153673036_13, "Relaxed - Low");
     lv_obj_set_style_text_color(ui_widget_1788153673036_13, lv_color_hex(0x10B981), LV_PART_MAIN);
@@ -470,15 +401,14 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_style_text_font(ui_widget_1788153673036_13, &ui_font_montserrat_12, LV_PART_MAIN);
     lv_obj_set_width(ui_widget_1788153673036_13, 130);
     lv_obj_set_height(ui_widget_1788153673036_13, 18);
-    lv_obj_set_pos(ui_widget_1788153673036_13, 228, 306);
-    ui_widget_1788153673036_14 = lv_btn_create(parent);
+    lv_obj_set_pos(ui_widget_1788153673036_13, 14, 72);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153673036_14 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153673036_14, &ui_baked_rect_widget_1788153673036_14);
     lv_obj_add_flag(ui_widget_1788153673036_14, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153673036_14, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153673036_14, lv_color_hex(0x0C221A), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153673036_14, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153673036_14, 18, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153673036_14, lv_color_hex(0x10B981), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153673036_14, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788153673036_14, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153673036_14, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788153673036_14_label = lv_label_create(ui_widget_1788153673036_14);
     lv_obj_add_flag(ui_widget_1788153673036_14_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788153673036_14_label, "Air Quality: 34 AQI - Good");
@@ -488,7 +418,7 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_height(ui_widget_1788153673036_14, 48);
     lv_obj_set_pos(ui_widget_1788153673036_14, 40, 350);
     // Page: Page (0, -1) (grid 0, -1) → col=1, row=0
-    ui_screen_1784282057501_tile_1_0 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 1, 0, LV_DIR_BOTTOM);
+    ui_screen_1784282057501_tile_1_0 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 1, 0, LV_DIR_VER);
     lv_obj_clear_flag(ui_screen_1784282057501_tile_1_0, LV_OBJ_FLAG_SCROLLABLE);
     parent = ui_screen_1784282057501_tile_1_0;
     ui_widget_1788153683900_1 = lv_label_create(parent);
@@ -539,62 +469,43 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1788153683900_5, 310);
     lv_obj_set_height(ui_widget_1788153683900_5, 24);
     lv_obj_set_pos(ui_widget_1788153683900_5, 50, 170);
-    ui_widget_1788153683900_6 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153683900_6 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153683900_6, &ui_baked_rect_widget_1788153683900_6);
     lv_obj_add_flag(ui_widget_1788153683900_6, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153683900_6, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153683900_6, lv_color_hex(0x0C2236), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153683900_6, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153683900_6, 20, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153683900_6, lv_color_hex(0x38BDF8), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153683900_6, 1, LV_PART_MAIN);
-    lv_obj_t *ui_widget_1788153683900_6_label = lv_label_create(ui_widget_1788153683900_6);
-    lv_obj_add_flag(ui_widget_1788153683900_6_label, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_label_set_text(ui_widget_1788153683900_6_label, "Button");
-    lv_obj_set_style_text_color(ui_widget_1788153683900_6_label, lv_color_hex(0x38BDF8), LV_PART_MAIN);
-    lv_obj_center(ui_widget_1788153683900_6_label);
+    lv_obj_set_style_img_recolor(ui_widget_1788153683900_6, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153683900_6, 40, LV_STATE_PRESSED);
     lv_obj_set_width(ui_widget_1788153683900_6, 102);
     lv_obj_set_height(ui_widget_1788153683900_6, 80);
     lv_obj_set_pos(ui_widget_1788153683900_6, 40, 214);
-    ui_widget_1788153683900_7 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153683900_7 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153683900_7, &ui_baked_rect_widget_1788153683900_7);
     lv_obj_add_flag(ui_widget_1788153683900_7, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153683900_7, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153683900_7, lv_color_hex(0x0D1E38), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153683900_7, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153683900_7, 20, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153683900_7, lv_color_hex(0x3B82F6), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153683900_7, 1, LV_PART_MAIN);
-    lv_obj_t *ui_widget_1788153683900_7_label = lv_label_create(ui_widget_1788153683900_7);
-    lv_obj_add_flag(ui_widget_1788153683900_7_label, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_label_set_text(ui_widget_1788153683900_7_label, "Button");
-    lv_obj_set_style_text_color(ui_widget_1788153683900_7_label, lv_color_hex(0x3B82F6), LV_PART_MAIN);
-    lv_obj_center(ui_widget_1788153683900_7_label);
+    lv_obj_set_style_img_recolor(ui_widget_1788153683900_7, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153683900_7, 40, LV_STATE_PRESSED);
     lv_obj_set_width(ui_widget_1788153683900_7, 102);
     lv_obj_set_height(ui_widget_1788153683900_7, 80);
     lv_obj_set_pos(ui_widget_1788153683900_7, 154, 214);
-    ui_widget_1788153683900_8 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153683900_8 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153683900_8, &ui_baked_rect_widget_1788153683900_8);
     lv_obj_add_flag(ui_widget_1788153683900_8, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153683900_8, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153683900_8, lv_color_hex(0x1B1236), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153683900_8, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153683900_8, 20, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153683900_8, lv_color_hex(0x8B5CF6), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153683900_8, 1, LV_PART_MAIN);
-    lv_obj_t *ui_widget_1788153683900_8_label = lv_label_create(ui_widget_1788153683900_8);
-    lv_obj_add_flag(ui_widget_1788153683900_8_label, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_label_set_text(ui_widget_1788153683900_8_label, "Button");
-    lv_obj_set_style_text_color(ui_widget_1788153683900_8_label, lv_color_hex(0x8B5CF6), LV_PART_MAIN);
-    lv_obj_center(ui_widget_1788153683900_8_label);
+    lv_obj_set_style_img_recolor(ui_widget_1788153683900_8, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153683900_8, 40, LV_STATE_PRESSED);
     lv_obj_set_width(ui_widget_1788153683900_8, 102);
     lv_obj_set_height(ui_widget_1788153683900_8, 80);
     lv_obj_set_pos(ui_widget_1788153683900_8, 268, 214);
-    ui_widget_1788153683900_9 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153683900_9 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153683900_9, &ui_baked_rect_widget_1788153683900_9);
     lv_obj_add_flag(ui_widget_1788153683900_9, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153683900_9, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153683900_9, lv_color_hex(0x0C261E), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153683900_9, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153683900_9, 20, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153683900_9, lv_color_hex(0x10B981), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153683900_9, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788153683900_9, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153683900_9, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788153683900_9_label = lv_label_create(ui_widget_1788153683900_9);
     lv_obj_add_flag(ui_widget_1788153683900_9_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788153683900_9_label, "Rotate");
@@ -603,14 +514,13 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1788153683900_9, 102);
     lv_obj_set_height(ui_widget_1788153683900_9, 80);
     lv_obj_set_pos(ui_widget_1788153683900_9, 40, 308);
-    ui_widget_1788153683900_10 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153683900_10 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153683900_10, &ui_baked_rect_widget_1788153683900_10);
     lv_obj_add_flag(ui_widget_1788153683900_10, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153683900_10, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153683900_10, lv_color_hex(0x281C0C), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153683900_10, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153683900_10, 20, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153683900_10, lv_color_hex(0xF59E0B), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153683900_10, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788153683900_10, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153683900_10, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788153683900_10_label = lv_label_create(ui_widget_1788153683900_10);
     lv_obj_add_flag(ui_widget_1788153683900_10_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788153683900_10_label, "Torch");
@@ -619,14 +529,13 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1788153683900_10, 102);
     lv_obj_set_height(ui_widget_1788153683900_10, 80);
     lv_obj_set_pos(ui_widget_1788153683900_10, 154, 308);
-    ui_widget_1788153683900_11 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153683900_11 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153683900_11, &ui_baked_rect_widget_1788153683900_11);
     lv_obj_add_flag(ui_widget_1788153683900_11, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153683900_11, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153683900_11, lv_color_hex(0x1E293B), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153683900_11, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153683900_11, 20, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153683900_11, lv_color_hex(0x64748B), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153683900_11, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788153683900_11, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153683900_11, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788153683900_11_label = lv_label_create(ui_widget_1788153683900_11);
     lv_obj_add_flag(ui_widget_1788153683900_11_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788153683900_11_label, "DND");
@@ -637,7 +546,7 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788153683900_11, 268, 308);
     // -- Smart Bake: pre-rendered rect (zero CPU math on ESP32-S3) --
     ui_widget_1788368710091 = lv_img_create(parent);
-    lv_img_set_src(ui_widget_1788368710091, &ui_baked_rect_rect_49);
+    lv_img_set_src(ui_widget_1788368710091, &ui_baked_rect_widget_1788368710091);
     lv_obj_clear_flag(ui_widget_1788368710091, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(ui_widget_1788368710091, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_width(ui_widget_1788368710091, 56);
@@ -645,6 +554,8 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788368710091, 324, 36);
     ui_widget_1788368692619 = lv_img_create(parent);
     lv_obj_add_flag(ui_widget_1788368692619, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_img_recolor(ui_widget_1788368692619, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788368692619, 40, LV_STATE_PRESSED);
     lv_img_set_src(ui_widget_1788368692619, &ui_icon_gear);
     lv_obj_set_width(ui_widget_1788368692619, 36);
     lv_obj_set_height(ui_widget_1788368692619, 36);
@@ -667,8 +578,9 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_height(ui_widget_1788369031316, 36);
     lv_obj_set_pos(ui_widget_1788369031316, 300, 236);
     // Page: Page (-1, 0) (grid -1, 0) → col=0, row=1
-    ui_screen_1784282057501_tile_0_1 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 0, 1, LV_DIR_RIGHT);
+    ui_screen_1784282057501_tile_0_1 = lv_tileview_add_tile(ui_screen_1784282057501_tileview, 0, 1, LV_DIR_HOR);
     lv_obj_clear_flag(ui_screen_1784282057501_tile_0_1, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(ui_screen_1784282057501_tile_0_1, ui_tileview_control_gesture_cb_screen_1784282057501, LV_EVENT_GESTURE, ui_screen_1784282057501_tileview);
     parent = ui_screen_1784282057501_tile_0_1;
     ui_widget_1788153658670_1 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788153658670_1, LV_OBJ_FLAG_CLICKABLE);
@@ -685,6 +597,10 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_clear_flag(ui_widget_1788153658670_2, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(ui_widget_1788153658670_2, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(ui_widget_1788153658670_2, 0, LV_PART_MAIN);
+    lv_obj_t *ui_widget_1788153658670_2_bg_track = lv_img_create(ui_widget_1788153658670_2);
+    lv_img_set_src(ui_widget_1788153658670_2_bg_track, &ui_img_widget_1788153658670_2_track);
+    lv_obj_center(ui_widget_1788153658670_2_bg_track);
+    lv_obj_clear_flag(ui_widget_1788153658670_2_bg_track, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *ui_widget_1788153658670_2_r1 = lv_arc_create(ui_widget_1788153658670_2);
     lv_obj_set_size(ui_widget_1788153658670_2_r1, 200, 200);
     lv_obj_center(ui_widget_1788153658670_2_r1);
@@ -735,14 +651,13 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1788153658670_2, 200);
     lv_obj_set_height(ui_widget_1788153658670_2, 200);
     lv_obj_set_pos(ui_widget_1788153658670_2, 104, 90);
-    ui_widget_1788153658670_3 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153658670_3 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153658670_3, &ui_baked_rect_widget_1788153658670_3);
     lv_obj_add_flag(ui_widget_1788153658670_3, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153658670_3, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153658670_3, lv_color_hex(0x0C1E2E), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153658670_3, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153658670_3, 18, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153658670_3, lv_color_hex(0x10B981), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153658670_3, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788153658670_3, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153658670_3, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788153658670_3_label = lv_label_create(ui_widget_1788153658670_3);
     lv_obj_add_flag(ui_widget_1788153658670_3_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788153658670_3_label, "540 kcal\nActive");
@@ -751,14 +666,13 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1788153658670_3, 102);
     lv_obj_set_height(ui_widget_1788153658670_3, 76);
     lv_obj_set_pos(ui_widget_1788153658670_3, 40, 300);
-    ui_widget_1788153658670_4 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153658670_4 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153658670_4, &ui_baked_rect_widget_1788153658670_4);
     lv_obj_add_flag(ui_widget_1788153658670_4, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153658670_4, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153658670_4, lv_color_hex(0x1E1A0C), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153658670_4, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153658670_4, 18, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153658670_4, lv_color_hex(0xF59E0B), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153658670_4, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788153658670_4, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153658670_4, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788153658670_4_label = lv_label_create(ui_widget_1788153658670_4);
     lv_obj_add_flag(ui_widget_1788153658670_4_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788153658670_4_label, "42 min\nExercise");
@@ -767,14 +681,13 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1788153658670_4, 102);
     lv_obj_set_height(ui_widget_1788153658670_4, 76);
     lv_obj_set_pos(ui_widget_1788153658670_4, 154, 300);
-    ui_widget_1788153658670_5 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153658670_5 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153658670_5, &ui_baked_rect_widget_1788153658670_5);
     lv_obj_add_flag(ui_widget_1788153658670_5, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153658670_5, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153658670_5, lv_color_hex(0x0C1A2E), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153658670_5, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153658670_5, 18, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788153658670_5, lv_color_hex(0x06B6D4), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788153658670_5, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788153658670_5, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153658670_5, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788153658670_5_label = lv_label_create(ui_widget_1788153658670_5);
     lv_obj_add_flag(ui_widget_1788153658670_5_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788153658670_5_label, "9 / 12 h\nStand");
@@ -783,15 +696,13 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_width(ui_widget_1788153658670_5, 102);
     lv_obj_set_height(ui_widget_1788153658670_5, 76);
     lv_obj_set_pos(ui_widget_1788153658670_5, 268, 300);
-    ui_widget_1788153658670_6 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788153658670_6 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788153658670_6, &ui_baked_rect_widget_1788153658670_6);
     lv_obj_add_flag(ui_widget_1788153658670_6, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788153658670_6, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788153658670_6, lv_color_hex(0x3B82F6), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788153658670_6, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(ui_widget_1788153658670_6, lv_color_hex(0x059669), LV_PART_MAIN);
-    lv_obj_set_style_bg_grad_color(ui_widget_1788153658670_6, lv_color_hex(0x047857), LV_PART_MAIN);
-    lv_obj_set_style_bg_grad_dir(ui_widget_1788153658670_6, LV_GRAD_DIR_VER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788153658670_6, 24, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788153658670_6, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788153658670_6, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788153658670_6_label = lv_label_create(ui_widget_1788153658670_6);
     lv_obj_add_flag(ui_widget_1788153658670_6_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788153658670_6_label, "Start Workout");
@@ -806,7 +717,7 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_add_event_cb(ui_screen_1784282057501_tileview, ui_tileview_scroll_cb_screen_1784282057501, LV_EVENT_SCROLL_END, NULL);
     lv_obj_add_event_cb(ui_screen_1784282057501_tileview, ui_tileview_scroll_cb_screen_1784282057501, LV_EVENT_SCROLL_BEGIN, NULL);
 
-    // Persistent / Overlay widgets
+    // Persistent / Overlay widgets (Fixed on Screen Root above Tileview)
     parent = ui_screen_1784282057501;
     ui_widget_1788446254269 = lv_obj_create(parent);
     lv_obj_add_flag(ui_widget_1788446254269, LV_OBJ_FLAG_CLICKABLE);
@@ -824,28 +735,89 @@ void ui_screen_1784282057501_screen_init(void) {
     lv_obj_set_height(ui_widget_1788446254269, 6);
     lv_obj_align(ui_widget_1788446254269, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_move_foreground(ui_widget_1788446254269);
+    ui_sbsplit_1784791335829_clock = lv_label_create(parent);
+    lv_label_set_text(ui_sbsplit_1784791335829_clock, "10:09");
+    lv_obj_set_style_text_color(ui_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
+    lv_obj_set_width(ui_sbsplit_1784791335829_clock, 50);
+    lv_obj_set_height(ui_sbsplit_1784791335829_clock, 24);
+    lv_obj_set_pos(ui_sbsplit_1784791335829_clock, 80, 4);
+    // -- Status Wi-Fi Indicator --
+    ui_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sbsplit_1784791335829_wifi, 242, 4);
+    // -- Status Battery Pill Badge --
+    ui_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+
+    // 1. Percentage Text Label
+    ui_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+
+    // 2. Battery Pill Outer Frame
+    lv_obj_t *ui_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+
+    // 3. Battery Inner Fill Level (Bar)
+    ui_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sbsplit_1784791335829_battery, 268, 4);
+    if (ui_sbsplit_1784791335829_clock) lv_obj_move_foreground(ui_sbsplit_1784791335829_clock);
+    if (ui_sbsplit_1784791335829_wifi) lv_obj_move_foreground(ui_sbsplit_1784791335829_wifi);
+    if (ui_sbsplit_1784791335829_battery) lv_obj_move_foreground(ui_sbsplit_1784791335829_battery);
+    if (ui_widget_1788446254269) lv_obj_move_foreground(ui_widget_1788446254269);
 }
 
 lv_obj_t *ui_screen_1788372024143 = NULL;
 lv_obj_t *ui_widget_1788372031828_1;
-lv_obj_t *ui_widget_1788372031828_6;
 lv_obj_t *ui_widget_1788372031828_7;
 lv_obj_t *ui_widget_1788372031828_14;
-lv_obj_t *ui_widget_1788372031828_28;
 lv_obj_t *ui_widget_1788372031828_29;
 lv_obj_t *ui_widget_1788372031828_36;
 lv_obj_t *ui_widget_1788372031828_43;
-lv_obj_t *ui_widget_1788372031828_50;
 lv_obj_t *ui_widget_1788372031828_51;
 lv_obj_t *ui_widget_1788372031828_58;
 lv_obj_t *ui_widget_1788372031828_65;
-lv_obj_t *ui_widget_1788372031828_72;
 lv_obj_t *ui_widget_1788372031828_73;
 lv_obj_t *ui_widget_1788372031828_80;
 lv_obj_t *ui_widget_1788372031828_87;
 lv_obj_t *ui_widget_1788372031828_94;
+lv_obj_t *ui_widget_1788372031828_6;
+lv_obj_t *ui_widget_1788372031828_28;
+lv_obj_t *ui_widget_1788372031828_50;
+lv_obj_t *ui_widget_1788372031828_72;
 lv_obj_t *ui_widget_1788372031828_101;
-lv_obj_t *ui_widget_1788372031828_2;
 lv_obj_t *ui_widget_1788372031828_8;
 lv_obj_t *ui_widget_1788372031828_15;
 lv_obj_t *ui_widget_1788372031828_30;
@@ -858,6 +830,7 @@ lv_obj_t *ui_widget_1788372031828_74;
 lv_obj_t *ui_widget_1788372031828_81;
 lv_obj_t *ui_widget_1788372031828_88;
 lv_obj_t *ui_widget_1788372031828_95;
+lv_obj_t *ui_widget_1788372031828_2;
 lv_obj_t *ui_widget_1788372031828_3;
 lv_obj_t *ui_widget_1788372031828_9;
 lv_obj_t *ui_widget_1788372031828_16;
@@ -922,11 +895,11 @@ lv_obj_t *ui_widget_1788372031828_86;
 lv_obj_t *ui_widget_1788372031828_93;
 lv_obj_t *ui_widget_1788372031828_100;
 lv_obj_t *ui_widget_1788446248373;
-lv_obj_t *ui_screen_1788372024143_sbsplit_1784791335829_clock;
-lv_obj_t *ui_screen_1788372024143_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_screen_1788372024143_sbsplit_1784791335829_battery;
-lv_obj_t *ui_screen_1788372024143_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_screen_1788372024143_sbsplit_1784791335829_battery_lbl;
+lv_obj_t *ui_sb_screen_1788372024143_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sb_screen_1788372024143_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1788372024143_screen_init(void) {
     ui_screen_1788372024143 = lv_obj_create(NULL);
@@ -951,16 +924,6 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_set_style_border_width(ui_screen_1788372024143_scroll_cont, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_screen_1788372024143_scroll_cont, 0, LV_PART_MAIN);
     parent = ui_screen_1788372024143_scroll_cont;
-    ui_widget_1788372031828_6 = lv_label_create(parent);
-    lv_obj_clear_flag(ui_widget_1788372031828_6, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788372031828_6, "CONNECTIVITY");
-    lv_obj_set_style_text_color(ui_widget_1788372031828_6, lv_color_hex(0x606880), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_widget_1788372031828_6, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_widget_1788372031828_6, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_widget_1788372031828_6, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_width(ui_widget_1788372031828_6, 300);
-    lv_obj_set_height(ui_widget_1788372031828_6, 20);
-    lv_obj_set_pos(ui_widget_1788372031828_6, 16, 140);
     // Phase 5: Transparent hitbox proxy for baked widget "settings_wifi_bg_1828_7"
     lv_obj_t *proxy_ui_widget_1788372031828_7 = lv_obj_create(parent);
     lv_obj_set_pos(proxy_ui_widget_1788372031828_7, 0, 164);
@@ -980,16 +943,6 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_add_flag(proxy_ui_widget_1788372031828_14, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(proxy_ui_widget_1788372031828_14, LV_OBJ_FLAG_SCROLLABLE);
 
-    ui_widget_1788372031828_28 = lv_label_create(parent);
-    lv_obj_clear_flag(ui_widget_1788372031828_28, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788372031828_28, "DEVICE");
-    lv_obj_set_style_text_color(ui_widget_1788372031828_28, lv_color_hex(0x606880), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_widget_1788372031828_28, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_widget_1788372031828_28, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_widget_1788372031828_28, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_width(ui_widget_1788372031828_28, 300);
-    lv_obj_set_height(ui_widget_1788372031828_28, 20);
-    lv_obj_set_pos(ui_widget_1788372031828_28, 14, 280);
     // Phase 5: Transparent hitbox proxy for baked widget "settings_battery_bg_1828_29"
     lv_obj_t *proxy_ui_widget_1788372031828_29 = lv_obj_create(parent);
     lv_obj_set_pos(proxy_ui_widget_1788372031828_29, -1, 305);
@@ -1010,16 +963,6 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_clear_flag(proxy_ui_widget_1788372031828_43, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(proxy_ui_widget_1788372031828_43, ui_event_proxy_widget_1788372031828_43, LV_EVENT_ALL, NULL);
 
-    ui_widget_1788372031828_50 = lv_label_create(parent);
-    lv_obj_clear_flag(ui_widget_1788372031828_50, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788372031828_50, "PERSONALIZATION");
-    lv_obj_set_style_text_color(ui_widget_1788372031828_50, lv_color_hex(0x606880), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_widget_1788372031828_50, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_widget_1788372031828_50, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_widget_1788372031828_50, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_width(ui_widget_1788372031828_50, 300);
-    lv_obj_set_height(ui_widget_1788372031828_50, 20);
-    lv_obj_set_pos(ui_widget_1788372031828_50, 18, 472);
     // Phase 5: Transparent hitbox proxy for baked widget "settings_theme_bg_1828_51"
     lv_obj_t *proxy_ui_widget_1788372031828_51 = lv_obj_create(parent);
     lv_obj_set_pos(proxy_ui_widget_1788372031828_51, 2, 496);
@@ -1040,16 +983,6 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_clear_flag(proxy_ui_widget_1788372031828_58, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(proxy_ui_widget_1788372031828_58, ui_event_proxy_widget_1788372031828_58, LV_EVENT_ALL, NULL);
 
-    ui_widget_1788372031828_72 = lv_label_create(parent);
-    lv_obj_clear_flag(ui_widget_1788372031828_72, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788372031828_72, "SYSTEM");
-    lv_obj_set_style_text_color(ui_widget_1788372031828_72, lv_color_hex(0x606880), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_widget_1788372031828_72, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_widget_1788372031828_72, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_widget_1788372031828_72, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_width(ui_widget_1788372031828_72, 300);
-    lv_obj_set_height(ui_widget_1788372031828_72, 20);
-    lv_obj_set_pos(ui_widget_1788372031828_72, 16, 656);
     // Phase 5: Transparent hitbox proxy for baked widget "settings_about_bg_1828_94"
     lv_obj_t *proxy_ui_widget_1788372031828_94 = lv_obj_create(parent);
     lv_obj_set_pos(proxy_ui_widget_1788372031828_94, 1, 836);
@@ -1060,6 +993,46 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_clear_flag(proxy_ui_widget_1788372031828_94, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(proxy_ui_widget_1788372031828_94, ui_event_proxy_widget_1788372031828_94, LV_EVENT_ALL, NULL);
 
+    ui_widget_1788372031828_6 = lv_label_create(parent);
+    lv_obj_clear_flag(ui_widget_1788372031828_6, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(ui_widget_1788372031828_6, "CONNECTIVITY");
+    lv_obj_set_style_text_color(ui_widget_1788372031828_6, lv_color_hex(0x606880), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_widget_1788372031828_6, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_widget_1788372031828_6, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_widget_1788372031828_6, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_width(ui_widget_1788372031828_6, 300);
+    lv_obj_set_height(ui_widget_1788372031828_6, 20);
+    lv_obj_set_pos(ui_widget_1788372031828_6, 16, 140);
+    ui_widget_1788372031828_28 = lv_label_create(parent);
+    lv_obj_clear_flag(ui_widget_1788372031828_28, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(ui_widget_1788372031828_28, "DEVICE");
+    lv_obj_set_style_text_color(ui_widget_1788372031828_28, lv_color_hex(0x606880), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_widget_1788372031828_28, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_widget_1788372031828_28, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_widget_1788372031828_28, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_width(ui_widget_1788372031828_28, 300);
+    lv_obj_set_height(ui_widget_1788372031828_28, 20);
+    lv_obj_set_pos(ui_widget_1788372031828_28, 14, 280);
+    ui_widget_1788372031828_50 = lv_label_create(parent);
+    lv_obj_clear_flag(ui_widget_1788372031828_50, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(ui_widget_1788372031828_50, "PERSONALIZATION");
+    lv_obj_set_style_text_color(ui_widget_1788372031828_50, lv_color_hex(0x606880), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_widget_1788372031828_50, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_widget_1788372031828_50, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_widget_1788372031828_50, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_width(ui_widget_1788372031828_50, 300);
+    lv_obj_set_height(ui_widget_1788372031828_50, 20);
+    lv_obj_set_pos(ui_widget_1788372031828_50, 18, 472);
+    ui_widget_1788372031828_72 = lv_label_create(parent);
+    lv_obj_clear_flag(ui_widget_1788372031828_72, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(ui_widget_1788372031828_72, "SYSTEM");
+    lv_obj_set_style_text_color(ui_widget_1788372031828_72, lv_color_hex(0x606880), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_widget_1788372031828_72, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_widget_1788372031828_72, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_widget_1788372031828_72, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_width(ui_widget_1788372031828_72, 300);
+    lv_obj_set_height(ui_widget_1788372031828_72, 20);
+    lv_obj_set_pos(ui_widget_1788372031828_72, 16, 656);
     ui_widget_1788372031828_101 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788372031828_101, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(ui_widget_1788372031828_101, "WatchForge OS 1.0  -  LVGL v8");
@@ -1162,7 +1135,7 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788372031828_67, 18, 616);
     ui_widget_1788372031828_75 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788372031828_75, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788372031828_75, LV_SYMBOL_DRIVE);
+    lv_label_set_text(ui_widget_1788372031828_75, LV_SYMBOL_SD_CARD);
     lv_obj_set_style_text_color(ui_widget_1788372031828_75, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(ui_widget_1788372031828_75, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_widget_1788372031828_75, 0, LV_PART_MAIN);
@@ -1172,7 +1145,7 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788372031828_75, 16, 696);
     ui_widget_1788372031828_82 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788372031828_82, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788372031828_82, "");
+    lv_label_set_text(ui_widget_1788372031828_82, "[SEC]");
     lv_obj_set_style_text_color(ui_widget_1788372031828_82, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(ui_widget_1788372031828_82, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_widget_1788372031828_82, 0, LV_PART_MAIN);
@@ -1182,7 +1155,7 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788372031828_82, 16, 748);
     ui_widget_1788372031828_89 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788372031828_89, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788372031828_89, "");
+    lv_label_set_text(ui_widget_1788372031828_89, LV_SYMBOL_OK);
     lv_obj_set_style_text_color(ui_widget_1788372031828_89, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(ui_widget_1788372031828_89, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_widget_1788372031828_89, 0, LV_PART_MAIN);
@@ -1192,7 +1165,7 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788372031828_89, 16, 800);
     ui_widget_1788372031828_96 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788372031828_96, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788372031828_96, LV_SYMBOL_WARNING);
+    lv_label_set_text(ui_widget_1788372031828_96, "[INFO]");
     lv_obj_set_style_text_color(ui_widget_1788372031828_96, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(ui_widget_1788372031828_96, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_widget_1788372031828_96, 0, LV_PART_MAIN);
@@ -1610,83 +1583,83 @@ void ui_screen_1788372024143_screen_init(void) {
     lv_obj_set_height(ui_widget_1788446248373, 6);
     lv_obj_align(ui_widget_1788446248373, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_move_foreground(ui_widget_1788446248373);
-    ui_screen_1788372024143_sbsplit_1784791335829_clock = lv_label_create(parent);
-    lv_label_set_text(ui_screen_1788372024143_sbsplit_1784791335829_clock, "10:09");
-    lv_obj_set_style_text_color(ui_screen_1788372024143_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_screen_1788372024143_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788372024143_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788372024143_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788372024143_sbsplit_1784791335829_clock, 50);
-    lv_obj_set_height(ui_screen_1788372024143_sbsplit_1784791335829_clock, 24);
-    lv_obj_set_pos(ui_screen_1788372024143_sbsplit_1784791335829_clock, 80, 4);
+    ui_sb_screen_1788372024143_sbsplit_1784791335829_clock = lv_label_create(parent);
+    lv_label_set_text(ui_sb_screen_1788372024143_sbsplit_1784791335829_clock, "10:09");
+    lv_obj_set_style_text_color(ui_sb_screen_1788372024143_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_sb_screen_1788372024143_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788372024143_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788372024143_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788372024143_sbsplit_1784791335829_clock, 50);
+    lv_obj_set_height(ui_sb_screen_1788372024143_sbsplit_1784791335829_clock, 24);
+    lv_obj_set_pos(ui_sb_screen_1788372024143_sbsplit_1784791335829_clock, 80, 4);
     // -- Status Wi-Fi Indicator --
-    ui_screen_1788372024143_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_screen_1788372024143_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_screen_1788372024143_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_screen_1788372024143_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788372024143_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788372024143_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_screen_1788372024143_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_screen_1788372024143_sbsplit_1784791335829_wifi, 242, -6);
+    ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sb_screen_1788372024143_sbsplit_1784791335829_wifi, 242, 4);
     // -- Status Battery Pill Badge --
-    ui_screen_1788372024143_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_screen_1788372024143_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_screen_1788372024143_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788372024143_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788372024143_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    ui_sb_screen_1788372024143_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
 
     // 1. Percentage Text Label
-    ui_screen_1788372024143_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_screen_1788372024143_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_screen_1788372024143_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_screen_1788372024143_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788372024143_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_screen_1788372024143_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+    ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
 
     // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_screen_1788372024143_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_screen_1788372024143_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+    lv_obj_t *ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
 
     // 3. Battery Inner Fill Level (Bar)
-    ui_screen_1788372024143_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_screen_1788372024143_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_screen_1788372024143_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_screen_1788372024143_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_screen_1788372024143_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_screen_1788372024143_sbsplit_1784791335829_battery, 268, 4);
+    ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sb_screen_1788372024143_sbsplit_1784791335829_battery, 268, 4);
 }
 
 lv_obj_t *ui_screen_1788404135972 = NULL;
 lv_obj_t *ui_widget_1788404156899_1;
 lv_obj_t *ui_widget_1788404156899_4;
 lv_obj_t *ui_widget_1788404156899_11;
-lv_obj_t *ui_widget_1788404156899_15;
 lv_obj_t *ui_widget_1788404156899_16;
 lv_obj_t *ui_widget_1788404156899_23;
 lv_obj_t *ui_widget_1788404156899_30;
 lv_obj_t *ui_widget_1788404156899_37;
+lv_obj_t *ui_widget_1788404156899_15;
 lv_obj_t *ui_widget_1788404156899_44;
-lv_obj_t *ui_widget_1788404156899_2;
 lv_obj_t *ui_widget_1788404156899_5;
-lv_obj_t *ui_widget_1788404156899_12;
 lv_obj_t *ui_widget_1788404156899_17;
 lv_obj_t *ui_widget_1788404156899_24;
 lv_obj_t *ui_widget_1788404156899_31;
 lv_obj_t *ui_widget_1788404156899_38;
+lv_obj_t *ui_widget_1788404156899_2;
+lv_obj_t *ui_widget_1788404156899_12;
 lv_obj_t *ui_widget_1788404156899_3;
 lv_obj_t *ui_widget_1788404156899_6;
 lv_obj_t *ui_widget_1788404156899_13;
@@ -1716,11 +1689,11 @@ lv_obj_t *ui_widget_1788404156899_29;
 lv_obj_t *ui_widget_1788404156899_36;
 lv_obj_t *ui_widget_1788404156899_43;
 lv_obj_t *ui_widget_1788446256876;
-lv_obj_t *ui_screen_1788404135972_sbsplit_1784791335829_clock;
-lv_obj_t *ui_screen_1788404135972_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_screen_1788404135972_sbsplit_1784791335829_battery;
-lv_obj_t *ui_screen_1788404135972_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_screen_1788404135972_sbsplit_1784791335829_battery_lbl;
+lv_obj_t *ui_sb_screen_1788404135972_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sb_screen_1788404135972_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1788404135972_screen_init(void) {
     ui_screen_1788404135972 = lv_obj_create(NULL);
@@ -1771,12 +1744,13 @@ void ui_screen_1788404135972_screen_init(void) {
     lv_obj_set_width(ui_widget_1788404156899_44, 378);
     lv_obj_set_height(ui_widget_1788404156899_44, 44);
     lv_obj_set_pos(ui_widget_1788404156899_44, 16, 500);
-    ui_widget_1788404156899_2 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788404156899_2 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788404156899_2, &ui_baked_rect_widget_1788364206337_2);
     lv_obj_add_flag(ui_widget_1788404156899_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788404156899_2, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788404156899_2, lv_color_hex(0x141016), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788404156899_2, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788404156899_2, 18, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788404156899_2, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788404156899_2, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788404156899_2_label = lv_label_create(ui_widget_1788404156899_2);
     lv_obj_add_flag(ui_widget_1788404156899_2_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788404156899_2_label, "<-");
@@ -2054,86 +2028,86 @@ void ui_screen_1788404135972_screen_init(void) {
     lv_obj_set_height(ui_widget_1788446256876, 6);
     lv_obj_align(ui_widget_1788446256876, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_move_foreground(ui_widget_1788446256876);
-    ui_screen_1788404135972_sbsplit_1784791335829_clock = lv_label_create(parent);
-    lv_label_set_text(ui_screen_1788404135972_sbsplit_1784791335829_clock, "10:09");
-    lv_obj_set_style_text_color(ui_screen_1788404135972_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_screen_1788404135972_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788404135972_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788404135972_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788404135972_sbsplit_1784791335829_clock, 50);
-    lv_obj_set_height(ui_screen_1788404135972_sbsplit_1784791335829_clock, 24);
-    lv_obj_set_pos(ui_screen_1788404135972_sbsplit_1784791335829_clock, 80, 4);
+    ui_sb_screen_1788404135972_sbsplit_1784791335829_clock = lv_label_create(parent);
+    lv_label_set_text(ui_sb_screen_1788404135972_sbsplit_1784791335829_clock, "10:09");
+    lv_obj_set_style_text_color(ui_sb_screen_1788404135972_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_sb_screen_1788404135972_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788404135972_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788404135972_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788404135972_sbsplit_1784791335829_clock, 50);
+    lv_obj_set_height(ui_sb_screen_1788404135972_sbsplit_1784791335829_clock, 24);
+    lv_obj_set_pos(ui_sb_screen_1788404135972_sbsplit_1784791335829_clock, 80, 4);
     // -- Status Wi-Fi Indicator --
-    ui_screen_1788404135972_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_screen_1788404135972_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_screen_1788404135972_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_screen_1788404135972_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788404135972_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788404135972_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_screen_1788404135972_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_screen_1788404135972_sbsplit_1784791335829_wifi, 242, -6);
+    ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sb_screen_1788404135972_sbsplit_1784791335829_wifi, 242, 4);
     // -- Status Battery Pill Badge --
-    ui_screen_1788404135972_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_screen_1788404135972_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_screen_1788404135972_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788404135972_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788404135972_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    ui_sb_screen_1788404135972_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
 
     // 1. Percentage Text Label
-    ui_screen_1788404135972_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_screen_1788404135972_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_screen_1788404135972_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_screen_1788404135972_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788404135972_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_screen_1788404135972_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+    ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
 
     // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_screen_1788404135972_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_screen_1788404135972_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+    lv_obj_t *ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
 
     // 3. Battery Inner Fill Level (Bar)
-    ui_screen_1788404135972_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_screen_1788404135972_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_screen_1788404135972_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_screen_1788404135972_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_screen_1788404135972_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_screen_1788404135972_sbsplit_1784791335829_battery, 268, 4);
+    ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sb_screen_1788404135972_sbsplit_1784791335829_battery, 268, 4);
 }
 
 lv_obj_t *ui_screen_1788364204721 = NULL;
 lv_obj_t *ui_widget_1788364206337_1;
 lv_obj_t *ui_widget_1788364206337_4;
 lv_obj_t *ui_widget_1788364206337_11;
-lv_obj_t *ui_widget_1788364206337_16;
 lv_obj_t *ui_widget_1788364206337_17;
 lv_obj_t *ui_widget_1788364206337_24;
-lv_obj_t *ui_widget_1788364206337_31;
 lv_obj_t *ui_widget_1788364206337_32;
 lv_obj_t *ui_widget_1788364206337_39;
 lv_obj_t *ui_widget_1788364206337_46;
+lv_obj_t *ui_widget_1788364206337_16;
+lv_obj_t *ui_widget_1788364206337_31;
 lv_obj_t *ui_widget_1788364206337_53;
-lv_obj_t *ui_widget_1788364206337_2;
 lv_obj_t *ui_widget_1788364206337_5;
-lv_obj_t *ui_widget_1788364206337_12;
 lv_obj_t *ui_widget_1788364206337_18;
 lv_obj_t *ui_widget_1788364206337_25;
 lv_obj_t *ui_widget_1788364206337_33;
 lv_obj_t *ui_widget_1788364206337_40;
 lv_obj_t *ui_widget_1788364206337_47;
+lv_obj_t *ui_widget_1788364206337_2;
+lv_obj_t *ui_widget_1788364206337_12;
 lv_obj_t *ui_widget_1788364206337_3;
 lv_obj_t *ui_widget_1788364206337_6;
 lv_obj_t *ui_widget_1788364206337_13;
@@ -2169,11 +2143,11 @@ lv_obj_t *ui_widget_1788364206337_38;
 lv_obj_t *ui_widget_1788364206337_45;
 lv_obj_t *ui_widget_1788364206337_52;
 lv_obj_t *ui_widget_1788446259908;
-lv_obj_t *ui_screen_1788364204721_sbsplit_1784791335829_clock;
-lv_obj_t *ui_screen_1788364204721_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_screen_1788364204721_sbsplit_1784791335829_battery;
-lv_obj_t *ui_screen_1788364204721_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_screen_1788364204721_sbsplit_1784791335829_battery_lbl;
+lv_obj_t *ui_sb_screen_1788364204721_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sb_screen_1788364204721_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1788364204721_screen_init(void) {
     ui_screen_1788364204721 = lv_obj_create(NULL);
@@ -2234,12 +2208,13 @@ void ui_screen_1788364204721_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364206337_53, 378);
     lv_obj_set_height(ui_widget_1788364206337_53, 44);
     lv_obj_set_pos(ui_widget_1788364206337_53, 16, 600);
-    ui_widget_1788364206337_2 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364206337_2 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364206337_2, &ui_baked_rect_widget_1788364206337_2);
     lv_obj_add_flag(ui_widget_1788364206337_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364206337_2, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364206337_2, lv_color_hex(0x141016), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364206337_2, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364206337_2, 18, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364206337_2, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364206337_2, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364206337_2_label = lv_label_create(ui_widget_1788364206337_2);
     lv_obj_add_flag(ui_widget_1788364206337_2_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364206337_2_label, "<-");
@@ -2591,83 +2566,83 @@ void ui_screen_1788364204721_screen_init(void) {
     lv_obj_set_height(ui_widget_1788446259908, 6);
     lv_obj_align(ui_widget_1788446259908, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_move_foreground(ui_widget_1788446259908);
-    ui_screen_1788364204721_sbsplit_1784791335829_clock = lv_label_create(parent);
-    lv_label_set_text(ui_screen_1788364204721_sbsplit_1784791335829_clock, "10:09");
-    lv_obj_set_style_text_color(ui_screen_1788364204721_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_screen_1788364204721_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364204721_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364204721_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364204721_sbsplit_1784791335829_clock, 50);
-    lv_obj_set_height(ui_screen_1788364204721_sbsplit_1784791335829_clock, 24);
-    lv_obj_set_pos(ui_screen_1788364204721_sbsplit_1784791335829_clock, 80, 4);
+    ui_sb_screen_1788364204721_sbsplit_1784791335829_clock = lv_label_create(parent);
+    lv_label_set_text(ui_sb_screen_1788364204721_sbsplit_1784791335829_clock, "10:09");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364204721_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_sb_screen_1788364204721_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364204721_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364204721_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364204721_sbsplit_1784791335829_clock, 50);
+    lv_obj_set_height(ui_sb_screen_1788364204721_sbsplit_1784791335829_clock, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364204721_sbsplit_1784791335829_clock, 80, 4);
     // -- Status Wi-Fi Indicator --
-    ui_screen_1788364204721_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364204721_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_screen_1788364204721_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_screen_1788364204721_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364204721_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364204721_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_screen_1788364204721_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_screen_1788364204721_sbsplit_1784791335829_wifi, 242, -6);
+    ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sb_screen_1788364204721_sbsplit_1784791335829_wifi, 242, 4);
     // -- Status Battery Pill Badge --
-    ui_screen_1788364204721_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364204721_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_screen_1788364204721_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364204721_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364204721_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    ui_sb_screen_1788364204721_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
 
     // 1. Percentage Text Label
-    ui_screen_1788364204721_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_screen_1788364204721_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_screen_1788364204721_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_screen_1788364204721_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364204721_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_screen_1788364204721_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+    ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
 
     // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_screen_1788364204721_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_screen_1788364204721_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+    lv_obj_t *ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
 
     // 3. Battery Inner Fill Level (Bar)
-    ui_screen_1788364204721_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_screen_1788364204721_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_screen_1788364204721_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_screen_1788364204721_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_screen_1788364204721_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_screen_1788364204721_sbsplit_1784791335829_battery, 268, 4);
+    ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364204721_sbsplit_1784791335829_battery, 268, 4);
 }
 
 lv_obj_t *ui_screen_1788364230995 = NULL;
 lv_obj_t *ui_widget_1788364240559_1;
 lv_obj_t *ui_widget_1788364240559_4;
-lv_obj_t *ui_widget_1788364240559_8;
-lv_obj_t *ui_widget_1788364240559_13;
 lv_obj_t *ui_widget_1788364240559_14;
-lv_obj_t *ui_widget_1788364240559_21;
-lv_obj_t *ui_widget_1788364240559_25;
 lv_obj_t *ui_widget_1788364240559_26;
 lv_obj_t *ui_widget_1788364240559_33;
-lv_obj_t *ui_widget_1788364240559_2;
-lv_obj_t *ui_widget_1788364240559_5;
+lv_obj_t *ui_widget_1788364240559_8;
+lv_obj_t *ui_widget_1788364240559_13;
+lv_obj_t *ui_widget_1788364240559_21;
+lv_obj_t *ui_widget_1788364240559_25;
 lv_obj_t *ui_widget_1788364240559_9;
 lv_obj_t *ui_widget_1788364240559_15;
-lv_obj_t *ui_widget_1788364240559_22;
 lv_obj_t *ui_widget_1788364240559_27;
 lv_obj_t *ui_widget_1788364240559_34;
+lv_obj_t *ui_widget_1788364240559_2;
+lv_obj_t *ui_widget_1788364240559_5;
+lv_obj_t *ui_widget_1788364240559_22;
 lv_obj_t *ui_widget_1788364240559_3;
 lv_obj_t *ui_widget_1788364240559_6;
 lv_obj_t *ui_widget_1788364240559_10;
@@ -2692,11 +2667,11 @@ lv_obj_t *ui_widget_1788364240559_20;
 lv_obj_t *ui_widget_1788364240559_32;
 lv_obj_t *ui_widget_1788364240559_39;
 lv_obj_t *ui_widget_1788446262740;
-lv_obj_t *ui_screen_1788364230995_sbsplit_1784791335829_clock;
-lv_obj_t *ui_screen_1788364230995_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_screen_1788364230995_sbsplit_1784791335829_battery;
-lv_obj_t *ui_screen_1788364230995_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_screen_1788364230995_sbsplit_1784791335829_battery_lbl;
+lv_obj_t *ui_sb_screen_1788364230995_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sb_screen_1788364230995_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1788364230995_screen_init(void) {
     ui_screen_1788364230995 = lv_obj_create(NULL);
@@ -2761,12 +2736,13 @@ void ui_screen_1788364230995_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364240559_25, 300);
     lv_obj_set_height(ui_widget_1788364240559_25, 18);
     lv_obj_set_pos(ui_widget_1788364240559_25, 18, 540);
-    ui_widget_1788364240559_2 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364240559_2 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364240559_2, &ui_baked_rect_widget_1788364206337_2);
     lv_obj_add_flag(ui_widget_1788364240559_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364240559_2, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364240559_2, lv_color_hex(0x141016), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364240559_2, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364240559_2, 18, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364240559_2, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364240559_2, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364240559_2_label = lv_label_create(ui_widget_1788364240559_2);
     lv_obj_add_flag(ui_widget_1788364240559_2_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364240559_2_label, "<-");
@@ -3045,64 +3021,64 @@ void ui_screen_1788364230995_screen_init(void) {
     lv_obj_set_height(ui_widget_1788446262740, 6);
     lv_obj_align(ui_widget_1788446262740, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_move_foreground(ui_widget_1788446262740);
-    ui_screen_1788364230995_sbsplit_1784791335829_clock = lv_label_create(parent);
-    lv_label_set_text(ui_screen_1788364230995_sbsplit_1784791335829_clock, "10:09");
-    lv_obj_set_style_text_color(ui_screen_1788364230995_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_screen_1788364230995_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364230995_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364230995_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364230995_sbsplit_1784791335829_clock, 50);
-    lv_obj_set_height(ui_screen_1788364230995_sbsplit_1784791335829_clock, 24);
-    lv_obj_set_pos(ui_screen_1788364230995_sbsplit_1784791335829_clock, 80, 4);
+    ui_sb_screen_1788364230995_sbsplit_1784791335829_clock = lv_label_create(parent);
+    lv_label_set_text(ui_sb_screen_1788364230995_sbsplit_1784791335829_clock, "10:09");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364230995_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_sb_screen_1788364230995_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364230995_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364230995_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364230995_sbsplit_1784791335829_clock, 50);
+    lv_obj_set_height(ui_sb_screen_1788364230995_sbsplit_1784791335829_clock, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364230995_sbsplit_1784791335829_clock, 80, 4);
     // -- Status Wi-Fi Indicator --
-    ui_screen_1788364230995_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364230995_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_screen_1788364230995_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_screen_1788364230995_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364230995_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364230995_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_screen_1788364230995_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_screen_1788364230995_sbsplit_1784791335829_wifi, 242, -6);
+    ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sb_screen_1788364230995_sbsplit_1784791335829_wifi, 242, 4);
     // -- Status Battery Pill Badge --
-    ui_screen_1788364230995_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364230995_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_screen_1788364230995_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364230995_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364230995_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    ui_sb_screen_1788364230995_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
 
     // 1. Percentage Text Label
-    ui_screen_1788364230995_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_screen_1788364230995_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_screen_1788364230995_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_screen_1788364230995_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364230995_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_screen_1788364230995_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+    ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
 
     // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_screen_1788364230995_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_screen_1788364230995_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+    lv_obj_t *ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
 
     // 3. Battery Inner Fill Level (Bar)
-    ui_screen_1788364230995_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_screen_1788364230995_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_screen_1788364230995_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_screen_1788364230995_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_screen_1788364230995_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_screen_1788364230995_sbsplit_1784791335829_battery, 268, 4);
+    ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364230995_sbsplit_1784791335829_battery, 268, 4);
 }
 
 lv_obj_t *ui_screen_1788364292989 = NULL;
@@ -3114,13 +3090,13 @@ lv_obj_t *ui_widget_1788364295835_22;
 lv_obj_t *ui_widget_1788364295835_29;
 lv_obj_t *ui_widget_1788364295835_36;
 lv_obj_t *ui_widget_1788364295835_43;
-lv_obj_t *ui_widget_1788364295835_2;
-lv_obj_t *ui_widget_1788364295835_5;
 lv_obj_t *ui_widget_1788364295835_9;
 lv_obj_t *ui_widget_1788364295835_16;
 lv_obj_t *ui_widget_1788364295835_23;
 lv_obj_t *ui_widget_1788364295835_30;
 lv_obj_t *ui_widget_1788364295835_37;
+lv_obj_t *ui_widget_1788364295835_2;
+lv_obj_t *ui_widget_1788364295835_5;
 lv_obj_t *ui_widget_1788364295835_3;
 lv_obj_t *ui_widget_1788364295835_6;
 lv_obj_t *ui_widget_1788364295835_10;
@@ -3145,11 +3121,11 @@ lv_obj_t *ui_widget_1788364295835_28;
 lv_obj_t *ui_widget_1788364295835_35;
 lv_obj_t *ui_widget_1788364295835_42;
 lv_obj_t *ui_widget_1788446265684;
-lv_obj_t *ui_screen_1788364292989_sbsplit_1784791335829_clock;
-lv_obj_t *ui_screen_1788364292989_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_screen_1788364292989_sbsplit_1784791335829_battery;
-lv_obj_t *ui_screen_1788364292989_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_screen_1788364292989_sbsplit_1784791335829_battery_lbl;
+lv_obj_t *ui_sb_screen_1788364292989_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sb_screen_1788364292989_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1788364292989_screen_init(void) {
     ui_screen_1788364292989 = lv_obj_create(NULL);
@@ -3190,12 +3166,13 @@ void ui_screen_1788364292989_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364295835_43, 378);
     lv_obj_set_height(ui_widget_1788364295835_43, 48);
     lv_obj_set_pos(ui_widget_1788364295835_43, 16, 480);
-    ui_widget_1788364295835_2 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364295835_2 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364295835_2, &ui_baked_rect_widget_1788364206337_2);
     lv_obj_add_flag(ui_widget_1788364295835_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364295835_2, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364295835_2, lv_color_hex(0x141016), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364295835_2, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364295835_2, 18, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364295835_2, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364295835_2, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364295835_2_label = lv_label_create(ui_widget_1788364295835_2);
     lv_obj_add_flag(ui_widget_1788364295835_2_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364295835_2_label, "<-");
@@ -3238,7 +3215,7 @@ void ui_screen_1788364292989_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788364295835_6, 24, 132);
     ui_widget_1788364295835_10 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788364295835_10, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788364295835_10, LV_SYMBOL_DRIVE);
+    lv_label_set_text(ui_widget_1788364295835_10, LV_SYMBOL_DIRECTORY);
     lv_obj_set_style_text_color(ui_widget_1788364295835_10, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(ui_widget_1788364295835_10, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_widget_1788364295835_10, 0, LV_PART_MAIN);
@@ -3268,7 +3245,7 @@ void ui_screen_1788364292989_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788364295835_24, 16, 316);
     ui_widget_1788364295835_31 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788364295835_31, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788364295835_31, LV_SYMBOL_DRIVE);
+    lv_label_set_text(ui_widget_1788364295835_31, LV_SYMBOL_SD_CARD);
     lv_obj_set_style_text_color(ui_widget_1788364295835_31, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(ui_widget_1788364295835_31, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_widget_1788364295835_31, 0, LV_PART_MAIN);
@@ -3425,87 +3402,87 @@ void ui_screen_1788364292989_screen_init(void) {
     lv_obj_set_height(ui_widget_1788446265684, 6);
     lv_obj_align(ui_widget_1788446265684, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_move_foreground(ui_widget_1788446265684);
-    ui_screen_1788364292989_sbsplit_1784791335829_clock = lv_label_create(parent);
-    lv_label_set_text(ui_screen_1788364292989_sbsplit_1784791335829_clock, "10:09");
-    lv_obj_set_style_text_color(ui_screen_1788364292989_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_screen_1788364292989_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364292989_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364292989_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364292989_sbsplit_1784791335829_clock, 50);
-    lv_obj_set_height(ui_screen_1788364292989_sbsplit_1784791335829_clock, 24);
-    lv_obj_set_pos(ui_screen_1788364292989_sbsplit_1784791335829_clock, 80, 4);
+    ui_sb_screen_1788364292989_sbsplit_1784791335829_clock = lv_label_create(parent);
+    lv_label_set_text(ui_sb_screen_1788364292989_sbsplit_1784791335829_clock, "10:09");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364292989_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_sb_screen_1788364292989_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364292989_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364292989_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364292989_sbsplit_1784791335829_clock, 50);
+    lv_obj_set_height(ui_sb_screen_1788364292989_sbsplit_1784791335829_clock, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364292989_sbsplit_1784791335829_clock, 80, 4);
     // -- Status Wi-Fi Indicator --
-    ui_screen_1788364292989_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364292989_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_screen_1788364292989_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_screen_1788364292989_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364292989_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364292989_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_screen_1788364292989_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_screen_1788364292989_sbsplit_1784791335829_wifi, 242, -6);
+    ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sb_screen_1788364292989_sbsplit_1784791335829_wifi, 242, 4);
     // -- Status Battery Pill Badge --
-    ui_screen_1788364292989_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364292989_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_screen_1788364292989_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364292989_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364292989_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    ui_sb_screen_1788364292989_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
 
     // 1. Percentage Text Label
-    ui_screen_1788364292989_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_screen_1788364292989_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_screen_1788364292989_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_screen_1788364292989_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364292989_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_screen_1788364292989_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+    ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
 
     // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_screen_1788364292989_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_screen_1788364292989_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+    lv_obj_t *ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
 
     // 3. Battery Inner Fill Level (Bar)
-    ui_screen_1788364292989_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_screen_1788364292989_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_screen_1788364292989_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_screen_1788364292989_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_screen_1788364292989_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_screen_1788364292989_sbsplit_1784791335829_battery, 268, 4);
+    ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364292989_sbsplit_1784791335829_battery, 268, 4);
 }
 
 lv_obj_t *ui_screen_1788364299082 = NULL;
 lv_obj_t *ui_widget_1788364302270_1;
+lv_obj_t *ui_widget_1788364302270_19;
+lv_obj_t *ui_widget_1788364302270_26;
+lv_obj_t *ui_widget_1788364302270_33;
 lv_obj_t *ui_widget_1788364302270_4;
 lv_obj_t *ui_widget_1788364302270_7;
 lv_obj_t *ui_widget_1788364302270_14;
 lv_obj_t *ui_widget_1788364302270_18;
-lv_obj_t *ui_widget_1788364302270_19;
-lv_obj_t *ui_widget_1788364302270_26;
-lv_obj_t *ui_widget_1788364302270_33;
-lv_obj_t *ui_widget_1788364302270_2;
-lv_obj_t *ui_widget_1788364302270_5;
 lv_obj_t *ui_widget_1788364302270_8;
 lv_obj_t *ui_widget_1788364302270_9;
 lv_obj_t *ui_widget_1788364302270_10;
 lv_obj_t *ui_widget_1788364302270_11;
 lv_obj_t *ui_widget_1788364302270_12;
 lv_obj_t *ui_widget_1788364302270_13;
-lv_obj_t *ui_widget_1788364302270_15;
 lv_obj_t *ui_widget_1788364302270_20;
 lv_obj_t *ui_widget_1788364302270_27;
 lv_obj_t *ui_widget_1788364302270_34;
+lv_obj_t *ui_widget_1788364302270_2;
+lv_obj_t *ui_widget_1788364302270_5;
+lv_obj_t *ui_widget_1788364302270_15;
 lv_obj_t *ui_widget_1788364302270_3;
 lv_obj_t *ui_widget_1788364302270_6;
 lv_obj_t *ui_widget_1788364302270_16;
@@ -3526,11 +3503,11 @@ lv_obj_t *ui_widget_1788364302270_25;
 lv_obj_t *ui_widget_1788364302270_32;
 lv_obj_t *ui_widget_1788364302270_39;
 lv_obj_t *ui_widget_1788446272188;
-lv_obj_t *ui_screen_1788364299082_sbsplit_1784791335829_clock;
-lv_obj_t *ui_screen_1788364299082_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_screen_1788364299082_sbsplit_1784791335829_battery;
-lv_obj_t *ui_screen_1788364299082_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_screen_1788364299082_sbsplit_1784791335829_battery_lbl;
+lv_obj_t *ui_sb_screen_1788364299082_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sb_screen_1788364299082_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1788364299082_screen_init(void) {
     ui_screen_1788364299082 = lv_obj_create(NULL);
@@ -3595,12 +3572,13 @@ void ui_screen_1788364299082_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364302270_18, 300);
     lv_obj_set_height(ui_widget_1788364302270_18, 18);
     lv_obj_set_pos(ui_widget_1788364302270_18, 16, 376);
-    ui_widget_1788364302270_2 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364302270_2 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364302270_2, &ui_baked_rect_widget_1788364206337_2);
     lv_obj_add_flag(ui_widget_1788364302270_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364302270_2, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364302270_2, lv_color_hex(0x141016), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364302270_2, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364302270_2, 18, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364302270_2, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364302270_2, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364302270_2_label = lv_label_create(ui_widget_1788364302270_2);
     lv_obj_add_flag(ui_widget_1788364302270_2_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364302270_2_label, "<-");
@@ -3622,7 +3600,7 @@ void ui_screen_1788364299082_screen_init(void) {
     lv_obj_set_style_radius(ui_widget_1788364302270_5, 14, LV_PART_MAIN);
     lv_obj_t *ui_widget_1788364302270_5_label = lv_label_create(ui_widget_1788364302270_5);
     lv_obj_add_flag(ui_widget_1788364302270_5_label, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_label_set_text(ui_widget_1788364302270_5_label, "  Dark Mode");
+    lv_label_set_text(ui_widget_1788364302270_5_label, "[DND]  Dark Mode");
     lv_obj_set_style_text_color(ui_widget_1788364302270_5_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_center(ui_widget_1788364302270_5_label);
     lv_obj_set_width(ui_widget_1788364302270_5, 184);
@@ -3647,14 +3625,13 @@ void ui_screen_1788364299082_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364302270_3, 300);
     lv_obj_set_height(ui_widget_1788364302270_3, 26);
     lv_obj_set_pos(ui_widget_1788364302270_3, 90, 34);
-    ui_widget_1788364302270_6 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364302270_6 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364302270_6, &ui_baked_rect_widget_1788364302270_6);
     lv_obj_add_flag(ui_widget_1788364302270_6, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364302270_6, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364302270_6, lv_color_hex(0x121014), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364302270_6, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364302270_6, 14, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788364302270_6, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788364302270_6, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364302270_6, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364302270_6, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364302270_6_label = lv_label_create(ui_widget_1788364302270_6);
     lv_obj_add_flag(ui_widget_1788364302270_6_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364302270_6_label, "  Light Mode");
@@ -3829,75 +3806,75 @@ void ui_screen_1788364299082_screen_init(void) {
     lv_obj_set_height(ui_widget_1788446272188, 6);
     lv_obj_align(ui_widget_1788446272188, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_move_foreground(ui_widget_1788446272188);
-    ui_screen_1788364299082_sbsplit_1784791335829_clock = lv_label_create(parent);
-    lv_label_set_text(ui_screen_1788364299082_sbsplit_1784791335829_clock, "10:09");
-    lv_obj_set_style_text_color(ui_screen_1788364299082_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_screen_1788364299082_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364299082_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364299082_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364299082_sbsplit_1784791335829_clock, 50);
-    lv_obj_set_height(ui_screen_1788364299082_sbsplit_1784791335829_clock, 24);
-    lv_obj_set_pos(ui_screen_1788364299082_sbsplit_1784791335829_clock, 80, 4);
+    ui_sb_screen_1788364299082_sbsplit_1784791335829_clock = lv_label_create(parent);
+    lv_label_set_text(ui_sb_screen_1788364299082_sbsplit_1784791335829_clock, "10:09");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364299082_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_sb_screen_1788364299082_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364299082_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364299082_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364299082_sbsplit_1784791335829_clock, 50);
+    lv_obj_set_height(ui_sb_screen_1788364299082_sbsplit_1784791335829_clock, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364299082_sbsplit_1784791335829_clock, 80, 4);
     // -- Status Wi-Fi Indicator --
-    ui_screen_1788364299082_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364299082_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_screen_1788364299082_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_screen_1788364299082_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364299082_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364299082_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_screen_1788364299082_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_screen_1788364299082_sbsplit_1784791335829_wifi, 242, -6);
+    ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sb_screen_1788364299082_sbsplit_1784791335829_wifi, 242, 4);
     // -- Status Battery Pill Badge --
-    ui_screen_1788364299082_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364299082_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_screen_1788364299082_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364299082_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364299082_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    ui_sb_screen_1788364299082_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
 
     // 1. Percentage Text Label
-    ui_screen_1788364299082_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_screen_1788364299082_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_screen_1788364299082_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_screen_1788364299082_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364299082_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_screen_1788364299082_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+    ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
 
     // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_screen_1788364299082_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_screen_1788364299082_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+    lv_obj_t *ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
 
     // 3. Battery Inner Fill Level (Bar)
-    ui_screen_1788364299082_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_screen_1788364299082_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_screen_1788364299082_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_screen_1788364299082_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_screen_1788364299082_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_screen_1788364299082_sbsplit_1784791335829_battery, 268, 4);
+    ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364299082_sbsplit_1784791335829_battery, 268, 4);
 }
 
 lv_obj_t *ui_screen_1788364312243 = NULL;
 lv_obj_t *ui_widget_1788364315943_1;
-lv_obj_t *ui_widget_1788364315943_4;
 lv_obj_t *ui_widget_1788364315943_7;
 lv_obj_t *ui_widget_1788364315943_9;
 lv_obj_t *ui_widget_1788364315943_11;
 lv_obj_t *ui_widget_1788364315943_13;
 lv_obj_t *ui_widget_1788364315943_15;
 lv_obj_t *ui_widget_1788364315943_17;
+lv_obj_t *ui_widget_1788364315943_4;
 lv_obj_t *ui_widget_1788364315943_19;
 lv_obj_t *ui_widget_1788364315943_2;
 lv_obj_t *ui_widget_1788364315943_5;
@@ -3909,11 +3886,11 @@ lv_obj_t *ui_widget_1788364315943_16;
 lv_obj_t *ui_widget_1788364315943_18;
 lv_obj_t *ui_widget_1788364315943_3;
 lv_obj_t *ui_widget_1788364315943_6;
-lv_obj_t *ui_screen_1788364312243_sbsplit_1784791335829_clock;
-lv_obj_t *ui_screen_1788364312243_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_screen_1788364312243_sbsplit_1784791335829_battery;
-lv_obj_t *ui_screen_1788364312243_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_screen_1788364312243_sbsplit_1784791335829_battery_lbl;
+lv_obj_t *ui_sb_screen_1788364312243_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sb_screen_1788364312243_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1788364312243_screen_init(void) {
     ui_screen_1788364312243 = lv_obj_create(NULL);
@@ -3972,12 +3949,13 @@ void ui_screen_1788364312243_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364315943_19, 378);
     lv_obj_set_height(ui_widget_1788364315943_19, 48);
     lv_obj_set_pos(ui_widget_1788364315943_19, 16, 534);
-    ui_widget_1788364315943_2 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364315943_2 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364315943_2, &ui_baked_rect_widget_1788364206337_2);
     lv_obj_add_flag(ui_widget_1788364315943_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364315943_2, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364315943_2, lv_color_hex(0x141016), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364315943_2, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364315943_2, 18, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364315943_2, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364315943_2, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364315943_2_label = lv_label_create(ui_widget_1788364315943_2);
     lv_obj_add_flag(ui_widget_1788364315943_2_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364315943_2_label, "<-");
@@ -3988,14 +3966,13 @@ void ui_screen_1788364312243_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788364315943_2, 48, 30);
     lv_obj_add_flag(ui_widget_1788364315943_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ui_widget_1788364315943_2, ui_event_widget_1788364315943_2, LV_EVENT_CLICKED, NULL);
-    ui_widget_1788364315943_5 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364315943_5 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364315943_5, &ui_baked_rect_widget_1788364315943_5);
     lv_obj_add_flag(ui_widget_1788364315943_5, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364315943_5, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364315943_5, lv_color_hex(0x0f0811), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364315943_5, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364315943_5, 16, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788364315943_5, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788364315943_5, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364315943_5, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364315943_5, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364315943_5_label = lv_label_create(ui_widget_1788364315943_5);
     lv_obj_add_flag(ui_widget_1788364315943_5_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364315943_5_label, "Dynamic");
@@ -4074,14 +4051,13 @@ void ui_screen_1788364312243_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364315943_3, 300);
     lv_obj_set_height(ui_widget_1788364315943_3, 26);
     lv_obj_set_pos(ui_widget_1788364315943_3, 100, 36);
-    ui_widget_1788364315943_6 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364315943_6 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364315943_6, &ui_baked_rect_widget_1788364315943_6);
     lv_obj_add_flag(ui_widget_1788364315943_6, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364315943_6, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364315943_6, lv_color_hex(0x0f0811), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364315943_6, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364315943_6, 16, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788364315943_6, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788364315943_6, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364315943_6, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364315943_6, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364315943_6_label = lv_label_create(ui_widget_1788364315943_6);
     lv_obj_add_flag(ui_widget_1788364315943_6_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364315943_6_label, "Clock Faces");
@@ -4103,93 +4079,93 @@ void ui_screen_1788364312243_screen_init(void) {
 
     // Fixed Top-Layer Status Bar & Persistent Overlays
     parent = ui_screen_1788364312243;
-    ui_screen_1788364312243_sbsplit_1784791335829_clock = lv_label_create(parent);
-    lv_label_set_text(ui_screen_1788364312243_sbsplit_1784791335829_clock, "10:09");
-    lv_obj_set_style_text_color(ui_screen_1788364312243_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_align(ui_screen_1788364312243_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364312243_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364312243_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364312243_sbsplit_1784791335829_clock, 50);
-    lv_obj_set_height(ui_screen_1788364312243_sbsplit_1784791335829_clock, 24);
-    lv_obj_set_pos(ui_screen_1788364312243_sbsplit_1784791335829_clock, 80, 4);
+    ui_sb_screen_1788364312243_sbsplit_1784791335829_clock = lv_label_create(parent);
+    lv_label_set_text(ui_sb_screen_1788364312243_sbsplit_1784791335829_clock, "10:09");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364312243_sbsplit_1784791335829_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(ui_sb_screen_1788364312243_sbsplit_1784791335829_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364312243_sbsplit_1784791335829_clock, 0, LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364312243_sbsplit_1784791335829_clock, &ui_font_montserrat_11, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364312243_sbsplit_1784791335829_clock, 50);
+    lv_obj_set_height(ui_sb_screen_1788364312243_sbsplit_1784791335829_clock, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364312243_sbsplit_1784791335829_clock, 80, 4);
     // -- Status Wi-Fi Indicator --
-    ui_screen_1788364312243_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364312243_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_screen_1788364312243_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_screen_1788364312243_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364312243_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364312243_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_screen_1788364312243_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_screen_1788364312243_sbsplit_1784791335829_wifi, 242, -6);
+    ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sb_screen_1788364312243_sbsplit_1784791335829_wifi, 242, 4);
     // -- Status Battery Pill Badge --
-    ui_screen_1788364312243_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364312243_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_screen_1788364312243_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364312243_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364312243_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    ui_sb_screen_1788364312243_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
 
     // 1. Percentage Text Label
-    ui_screen_1788364312243_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_screen_1788364312243_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_screen_1788364312243_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_screen_1788364312243_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364312243_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_screen_1788364312243_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+    ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
 
     // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_screen_1788364312243_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_screen_1788364312243_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+    lv_obj_t *ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
 
     // 3. Battery Inner Fill Level (Bar)
-    ui_screen_1788364312243_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_screen_1788364312243_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_screen_1788364312243_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_screen_1788364312243_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_screen_1788364312243_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_screen_1788364312243_sbsplit_1784791335829_battery, 268, 4);
+    ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364312243_sbsplit_1784791335829_battery, 268, 4);
 }
 
 lv_obj_t *ui_screen_1788364338798 = NULL;
 lv_obj_t *ui_widget_1788364340834_1;
+lv_obj_t *ui_widget_1788364340834_19;
+lv_obj_t *ui_widget_1788364340834_26;
+lv_obj_t *ui_widget_1788364340834_33;
+lv_obj_t *ui_widget_1788364340834_41;
+lv_obj_t *ui_widget_1788364340834_49;
+lv_obj_t *ui_widget_1788364340834_56;
 lv_obj_t *ui_widget_1788364340834_4;
 lv_obj_t *ui_widget_1788364340834_8;
 lv_obj_t *ui_widget_1788364340834_9;
 lv_obj_t *ui_widget_1788364340834_12;
 lv_obj_t *ui_widget_1788364340834_15;
 lv_obj_t *ui_widget_1788364340834_18;
-lv_obj_t *ui_widget_1788364340834_19;
-lv_obj_t *ui_widget_1788364340834_26;
-lv_obj_t *ui_widget_1788364340834_33;
 lv_obj_t *ui_widget_1788364340834_40;
-lv_obj_t *ui_widget_1788364340834_41;
 lv_obj_t *ui_widget_1788364340834_48;
-lv_obj_t *ui_widget_1788364340834_49;
-lv_obj_t *ui_widget_1788364340834_56;
-lv_obj_t *ui_widget_1788364340834_2;
-lv_obj_t *ui_widget_1788364340834_5;
-lv_obj_t *ui_widget_1788364340834_10;
-lv_obj_t *ui_widget_1788364340834_13;
-lv_obj_t *ui_widget_1788364340834_16;
 lv_obj_t *ui_widget_1788364340834_20;
 lv_obj_t *ui_widget_1788364340834_27;
 lv_obj_t *ui_widget_1788364340834_34;
 lv_obj_t *ui_widget_1788364340834_42;
 lv_obj_t *ui_widget_1788364340834_50;
 lv_obj_t *ui_widget_1788364340834_57;
+lv_obj_t *ui_widget_1788364340834_2;
+lv_obj_t *ui_widget_1788364340834_5;
+lv_obj_t *ui_widget_1788364340834_10;
+lv_obj_t *ui_widget_1788364340834_13;
+lv_obj_t *ui_widget_1788364340834_16;
 lv_obj_t *ui_widget_1788364340834_3;
 lv_obj_t *ui_widget_1788364340834_6;
 lv_obj_t *ui_widget_1788364340834_11;
@@ -4227,11 +4203,11 @@ lv_obj_t *ui_widget_1788364340834_47;
 lv_obj_t *ui_widget_1788364340834_55;
 lv_obj_t *ui_widget_1788364340834_62;
 lv_obj_t *ui_widget_1788446277604;
-lv_obj_t *ui_screen_1788364338798_sbsplit_1784791335829_clock;
-lv_obj_t *ui_screen_1788364338798_sbsplit_1784791335829_wifi;
-lv_obj_t *ui_screen_1788364338798_sbsplit_1784791335829_battery;
-lv_obj_t *ui_screen_1788364338798_sbsplit_1784791335829_battery_bar;
-lv_obj_t *ui_screen_1788364338798_sbsplit_1784791335829_battery_lbl;
+lv_obj_t *ui_sb_screen_1788364338798_sbsplit_1784791335829_clock;
+lv_obj_t *ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi;
+lv_obj_t *ui_sb_screen_1788364338798_sbsplit_1784791335829_battery;
+lv_obj_t *ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar;
+lv_obj_t *ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_lbl;
 
 void ui_screen_1788364338798_screen_init(void) {
     ui_screen_1788364338798 = lv_obj_create(NULL);
@@ -4336,12 +4312,13 @@ void ui_screen_1788364338798_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364340834_48, 300);
     lv_obj_set_height(ui_widget_1788364340834_48, 18);
     lv_obj_set_pos(ui_widget_1788364340834_48, 16, 618);
-    ui_widget_1788364340834_2 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364340834_2 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364340834_2, &ui_baked_rect_widget_1788364206337_2);
     lv_obj_add_flag(ui_widget_1788364340834_2, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364340834_2, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364340834_2, lv_color_hex(0x141016), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364340834_2, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364340834_2, 18, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364340834_2, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364340834_2, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364340834_2_label = lv_label_create(ui_widget_1788364340834_2);
     lv_obj_add_flag(ui_widget_1788364340834_2_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364340834_2_label, "<-");
@@ -4409,14 +4386,13 @@ void ui_screen_1788364338798_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364340834_3, 300);
     lv_obj_set_height(ui_widget_1788364340834_3, 26);
     lv_obj_set_pos(ui_widget_1788364340834_3, 94, 34);
-    ui_widget_1788364340834_6 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364340834_6 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364340834_6, &ui_baked_rect_widget_1788364340834_6);
     lv_obj_add_flag(ui_widget_1788364340834_6, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364340834_6, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364340834_6, lv_color_hex(0x0f0811), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364340834_6, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364340834_6, 14, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788364340834_6, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788364340834_6, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364340834_6, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364340834_6, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364340834_6_label = lv_label_create(ui_widget_1788364340834_6);
     lv_obj_add_flag(ui_widget_1788364340834_6_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364340834_6_label, " Vibrate");
@@ -4474,7 +4450,7 @@ void ui_screen_1788364338798_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788364340834_28, 16, 426);
     ui_widget_1788364340834_35 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788364340834_35, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788364340834_35, "");
+    lv_label_set_text(ui_widget_1788364340834_35, "[TOUCH]");
     lv_obj_set_style_text_color(ui_widget_1788364340834_35, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(ui_widget_1788364340834_35, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_widget_1788364340834_35, 0, LV_PART_MAIN);
@@ -4494,7 +4470,7 @@ void ui_screen_1788364338798_screen_init(void) {
     lv_obj_set_pos(ui_widget_1788364340834_43, 16, 568);
     ui_widget_1788364340834_51 = lv_label_create(parent);
     lv_obj_clear_flag(ui_widget_1788364340834_51, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text(ui_widget_1788364340834_51, "");
+    lv_label_set_text(ui_widget_1788364340834_51, "[DND]");
     lv_obj_set_style_text_color(ui_widget_1788364340834_51, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(ui_widget_1788364340834_51, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(ui_widget_1788364340834_51, 0, LV_PART_MAIN);
@@ -4512,14 +4488,13 @@ void ui_screen_1788364338798_screen_init(void) {
     lv_obj_set_width(ui_widget_1788364340834_58, 30);
     lv_obj_set_height(ui_widget_1788364340834_58, 20);
     lv_obj_set_pos(ui_widget_1788364340834_58, 16, 708);
-    ui_widget_1788364340834_7 = lv_btn_create(parent);
+    // -- Smart Bake: pre-rendered button background (zero CPU math on ESP32-S3) --
+    ui_widget_1788364340834_7 = lv_img_create(parent);
+    lv_img_set_src(ui_widget_1788364340834_7, &ui_baked_rect_widget_1788364340834_6);
     lv_obj_add_flag(ui_widget_1788364340834_7, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(ui_widget_1788364340834_7, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(ui_widget_1788364340834_7, lv_color_hex(0x0f0811), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ui_widget_1788364340834_7, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_widget_1788364340834_7, 14, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_widget_1788364340834_7, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_widget_1788364340834_7, 1, LV_PART_MAIN);
+    lv_obj_set_style_img_recolor(ui_widget_1788364340834_7, lv_color_black(), LV_STATE_PRESSED);
+    lv_obj_set_style_img_recolor_opa(ui_widget_1788364340834_7, 40, LV_STATE_PRESSED);
     lv_obj_t *ui_widget_1788364340834_7_label = lv_label_create(ui_widget_1788364340834_7);
     lv_obj_add_flag(ui_widget_1788364340834_7_label, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_label_set_text(ui_widget_1788364340834_7_label, LV_SYMBOL_MUTE " Silent");
@@ -4728,60 +4703,60 @@ void ui_screen_1788364338798_screen_init(void) {
     lv_obj_align(ui_widget_1788446277604, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_move_foreground(ui_widget_1788446277604);
     // -- Status Wi-Fi Indicator --
-    ui_screen_1788364338798_sbsplit_1784791335829_wifi = lv_label_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364338798_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_label_set_text(ui_screen_1788364338798_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_color(ui_screen_1788364338798_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364338798_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
-    lv_obj_set_width(ui_screen_1788364338798_sbsplit_1784791335829_wifi, 34);
-    lv_obj_set_height(ui_screen_1788364338798_sbsplit_1784791335829_wifi, 44);
-    lv_obj_set_pos(ui_screen_1788364338798_sbsplit_1784791335829_wifi, 242, -6);
+    ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi = lv_label_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi, LV_SYMBOL_WIFI);
+    lv_obj_set_style_text_color(ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi, 0, LV_PART_MAIN);
+    lv_obj_set_width(ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi, 34);
+    lv_obj_set_height(ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi, 44);
+    lv_obj_set_pos(ui_sb_screen_1788364338798_sbsplit_1784791335829_wifi, 242, 4);
     // -- Status Battery Pill Badge --
-    ui_screen_1788364338798_sbsplit_1784791335829_battery = lv_obj_create(parent);
-    lv_obj_clear_flag(ui_screen_1788364338798_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(ui_screen_1788364338798_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364338798_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364338798_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    ui_sb_screen_1788364338798_sbsplit_1784791335829_battery = lv_obj_create(parent);
+    lv_obj_clear_flag(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery, 0, LV_PART_MAIN);
 
     // 1. Percentage Text Label
-    ui_screen_1788364338798_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_screen_1788364338798_sbsplit_1784791335829_battery);
-    lv_label_set_text(ui_screen_1788364338798_sbsplit_1784791335829_battery_lbl, "80%");
-    lv_obj_set_style_text_color(ui_screen_1788364338798_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_text_font(ui_screen_1788364338798_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_align(ui_screen_1788364338798_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
+    ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_lbl = lv_label_create(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery);
+    lv_label_set_text(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_lbl, "80%");
+    lv_obj_set_style_text_color(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_font(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_lbl, &ui_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_align(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_lbl, LV_ALIGN_LEFT_MID);
 
     // 2. Battery Pill Outer Frame
-    lv_obj_t *ui_screen_1788364338798_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_screen_1788364338798_sbsplit_1784791335829_battery);
-    lv_obj_clear_flag(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill, 24, 13);
-    lv_obj_set_align(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
-    lv_obj_set_style_bg_opa(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_color(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
+    lv_obj_t *ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill = lv_obj_create(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery);
+    lv_obj_clear_flag(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill, 24, 13);
+    lv_obj_set_align(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill, LV_ALIGN_RIGHT_MID);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_color(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill, 2, LV_PART_MAIN);
 
     // 3. Battery Inner Fill Level (Bar)
-    ui_screen_1788364338798_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_screen_1788364338798_sbsplit_1784791335829_battery_pill);
-    lv_obj_set_size(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
-    lv_bar_set_range(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, 100);
-    lv_bar_set_value(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_opa(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(ui_screen_1788364338798_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
-    lv_obj_set_width(ui_screen_1788364338798_sbsplit_1784791335829_battery, 50);
-    lv_obj_set_height(ui_screen_1788364338798_sbsplit_1784791335829_battery, 24);
-    lv_obj_set_pos(ui_screen_1788364338798_sbsplit_1784791335829_battery, 268, 4);
+    ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar = lv_bar_create(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_pill);
+    lv_obj_set_size(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, LV_PCT(100), LV_PCT(100));
+    lv_bar_set_range(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, 100);
+    lv_bar_set_value(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, 80, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_all(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery_bar, 1, LV_PART_INDICATOR);
+    lv_obj_set_width(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery, 50);
+    lv_obj_set_height(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery, 24);
+    lv_obj_set_pos(ui_sb_screen_1788364338798_sbsplit_1784791335829_battery, 268, 4);
 }
 
 
 
 // Wallpaper Gallery Definitions
-const lv_img_dsc_t* ui_wallpapers[11] = {
+const lv_img_dsc_t* ui_wallpapers[9] = {
     &ui_koloro_1716820713807,
     &ui_tile_bg_screen_1788372024143_page_1,
     &ui_tile_bg_screen_1788404135972_page_1,
@@ -4791,8 +4766,6 @@ const lv_img_dsc_t* ui_wallpapers[11] = {
     &ui_tile_bg_screen_1788364299082_page_1,
     &ui_tile_bg_screen_1788364312243_page_1,
     &ui_tile_bg_screen_1788364338798_page_1,
-    &ui_baked_rect_card_spo2_bg_3036_6,
-    &ui_baked_rect_card_stress_bg_3036_10,
 };
 
 
@@ -4838,6 +4811,18 @@ void ui_event_screen_1784282057501_screen(lv_event_t * e) {
     lv_event_code_t event_code = lv_event_get_code(e);
     if (event_code == LV_EVENT_GESTURE && lv_indev_get_gesture_dir(lv_indev_get_act()) == LV_DIR_BOTTOM) {
         _ui_screen_change(&ui_screen_1784282057501, LV_SCR_LOAD_ANIM_MOVE_BOTTOM, 250, 0, &ui_screen_1784282057501_screen_init);
+    }
+}
+
+void ui_tileview_control_gesture_cb_screen_1784282057501(lv_event_t * e) {
+    if (lv_event_get_code(e) == LV_EVENT_GESTURE) {
+        lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+        if (dir == LV_DIR_BOTTOM) {
+            lv_obj_t *tv = (lv_obj_t *)lv_event_get_user_data(e);
+            if (tv) {
+                lv_obj_set_tile_id(tv, 1, 0, LV_ANIM_ON);
+            }
+        }
     }
 }
 

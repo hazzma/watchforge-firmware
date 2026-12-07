@@ -10,8 +10,11 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "esp_sleep.h"
+#include "driver/rtc_io.h"
 #include "freertos/task.h"
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 
 static const char *TAG = "UI_INT";
@@ -26,27 +29,25 @@ static lv_disp_draw_buf_t draw_buf;
 static lv_disp_drv_t      disp_drv;
 static lv_color_t        *buf1 = NULL;
 static lv_color_t        *buf2 = NULL;
-static bool               lvgl_ready = false;
+static volatile bool      lvgl_ready = false;
+static volatile bool      s_display_sleeping = false;
+static uint32_t           s_cur_steps = 8420;
+static uint16_t           s_cur_bpm = 74;
+static uint8_t            s_cur_batt = 88;
 
 SemaphoreHandle_t lvgl_mutex = NULL;
 static lv_obj_t *fps_label = NULL;
 
-// Navigation tile mapping (CMF Watch Pro 5 horizontal tiles + Control/Notif vertical):
-// Utilities is (0, 1)
-// Main Watchface Home is (1, 1)
-// Activity & Motion is (2, 1)
-// Voice Memo is (3, 1)
-// Health & Vitals is (4, 1)
-// Notification Shade is (1, 0), Control Center is (1, 2)
+// Navigation tile mapping (Watch OS v2: 5-tile around Home):
+// Launcher is (0, 1), Home Watchface is (1, 1), Widgets is (2, 1)
+// Notifications is (1, 0), Control Center is (1, 2)
 static int cur_h_tile_idx = 1; // (1, 1) is Watchface Home
 static const struct { uint8_t col; uint8_t row; } h_tiles[] = {
-    {0, 1}, // Utilities
+    {0, 1}, // App Launcher
     {1, 1}, // Watchface (Home)
-    {2, 1}, // Activity & Motion
-    {3, 1}, // Voice Memo
-    {4, 1}  // Health & Vitals
+    {2, 1}  // Widgets
 };
-#define H_TILE_COUNT 5
+#define H_TILE_COUNT 3
 
 static void lv_tick_task(void *arg) {
     lv_tick_inc(1);
@@ -494,8 +495,8 @@ static void lvgl_display_task(void *pvParameters) {
     }
 
     while (1) {
-        if (!lvgl_ready) {
-            vTaskDelay(pdMS_TO_TICKS(10));
+        if (!lvgl_ready || s_display_sleeping) {
+            vTaskDelay(pdMS_TO_TICKS(s_display_sleeping ? 50 : 10));
             continue;
         }
 
@@ -570,13 +571,13 @@ static void lvgl_display_task(void *pvParameters) {
                     switch (swipe_step) {
                         case 0: target_col = 1; current_tile_test = 1; break;
                         case 1: target_col = 2; current_tile_test = 2; break;
-                        case 2: target_col = 3; current_tile_test = 3; break;
-                        case 3: target_col = 2; current_tile_test = 2; break;
+                        case 2: target_col = 1; current_tile_test = 1; break;
+                        case 3: target_col = 0; current_tile_test = 0; break;
                         case 4: target_col = 1; current_tile_test = 1; break;
-                        case 5: target_col = 0; current_tile_test = 0; break;
+                        case 5: target_col = 2; current_tile_test = 2; break;
                     }
-                    if (ui_scr_cmfpro_main_tileview) {
-                        lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, target_col, 1, LV_ANIM_ON);
+                    if (ui_main_tileview) {
+                        lv_obj_set_tile_id(ui_main_tileview, target_col, 1, LV_ANIM_ON);
                     }
                 }
 
@@ -716,42 +717,22 @@ void ui_integration_init(void) {
     disp_drv.sw_rotate = 0;
     lv_disp_drv_register(&disp_drv);
 
-    // 5. Register Touch Driver
+    // 5. Register Touch Driver (800ms long press for Galaxy Watch picker)
     static lv_indev_drv_t indev_drv;
     lv_indev_drv_init(&indev_drv);
     indev_drv.type = LV_INDEV_TYPE_POINTER;
     indev_drv.read_cb = my_touch_read_cb;
+    indev_drv.long_press_time = 800;
     lv_indev_drv_register(&indev_drv);
 
-    // 6. Initialize WatchForge UI (CMF Watch Pro)
+    // 6. Initialize Watch OS v2 UI (6 Watchfaces + 5-Tile Core + Lazy Sub-Apps)
     ui_init();
 
-    // 7. Pure #000000 AMOLED Black on root screen and all tiles (no wallpaper)
-    if (ui_scr_cmfpro_main) {
-        lv_obj_set_style_bg_color(ui_scr_cmfpro_main, lv_color_hex(0x000000), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(ui_scr_cmfpro_main, LV_OPA_COVER, LV_PART_MAIN);
-    }
-    lv_obj_t *all_tiles[] = {
-        ui_scr_cmfpro_main_tile_1_1,
-        ui_scr_cmfpro_main_tile_0_1,
-        ui_scr_cmfpro_main_tile_2_1,
-        ui_scr_cmfpro_main_tile_3_1,
-        ui_scr_cmfpro_main_tile_4_1,
-        ui_scr_cmfpro_main_tile_1_0,
-        ui_scr_cmfpro_main_tile_1_2
-    };
-    for (size_t i = 0; i < sizeof(all_tiles) / sizeof(all_tiles[0]); i++) {
-        if (all_tiles[i]) {
-            lv_obj_set_style_bg_color(all_tiles[i], lv_color_hex(0x000000), LV_PART_MAIN);
-            lv_obj_set_style_bg_opa(all_tiles[i], LV_OPA_COVER, LV_PART_MAIN);
-        }
-    }
-
-    // 8. Bind Control Center Brightness Slider (ui_cmf_cc_bright)
-    if (ui_cmf_cc_bright) {
-        lv_slider_set_range(ui_cmf_cc_bright, 0, 100);
-        lv_slider_set_value(ui_cmf_cc_bright, 80, LV_ANIM_OFF);
-        lv_obj_add_event_cb(ui_cmf_cc_bright, bright_slider_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    // 7. Bind Control Center Brightness Slider (ui_cc_bright_slider)
+    if (ui_cc_bright_slider) {
+        lv_slider_set_range(ui_cc_bright_slider, 0, 100);
+        lv_slider_set_value(ui_cc_bright_slider, 80, LV_ANIM_OFF);
+        lv_obj_add_event_cb(ui_cc_bright_slider, bright_slider_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
         display_set_brightness(210); // Initial 80% brightness
     }
 
@@ -772,10 +753,8 @@ void ui_integration_init(void) {
         lv_obj_align(fps_label, LV_ALIGN_BOTTOM_MID, 0, -8);
     }
 
-    // 10. Bind About screen Reboot button
-    if (ui_cmf_abt_reboot) {
-        lv_obj_add_event_cb(ui_cmf_abt_reboot, abt_reboot_event_cb, LV_EVENT_CLICKED, NULL);
-    }
+    // 10. Unused legacy handler silencers
+    (void)abt_reboot_event_cb;
     (void)pwr_mode_btn_event_cb;
     (void)wifi_add_net_event_cb;
 
@@ -802,151 +781,124 @@ void ui_integration_init(void) {
 // ---------------------------------------------------------------------------
 void ui_event_back_to_settings(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        if (ui_scr_cmfpro_settings == NULL) {
-            ui_scr_cmfpro_settings_screen_init();
-        }
-        _ui_screen_change(&ui_scr_cmfpro_settings, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 250, 0, &ui_scr_cmfpro_settings_screen_init);
+        ui_apps_open("settings_main");
     }
 }
 
 void ui_event_back_to_home(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        if (ui_scr_cmfpro_main == NULL) {
-            ui_scr_cmfpro_main_screen_init();
-        }
-        _ui_screen_change(&ui_scr_cmfpro_main, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 250, 0, &ui_scr_cmfpro_main_screen_init);
+        ui_apps_close_to_home();
     }
 }
 
 void ui_update_time(uint8_t hour, uint8_t min, uint8_t sec, const char *date_str) {
-    if (!lvgl_ready) return;
-    if (cur_h_tile_idx != 1) return; // Only update clock on Watchface tile (1, 1)
+    if (!lvgl_ready || s_display_sleeping) return;
+    if (!ui_is_on_home()) return;
     if (!ui_lvgl_lock()) return;
 
     static int s_last_h = -1, s_last_m = -1, s_last_s = -1;
     static char s_last_date[32] = "";
-
-    if (hour != s_last_h) {
-        s_last_h = hour;
-        char h_str[8];
-        uint8_t h12 = hour % 12;
-        if (h12 == 0) h12 = 12;
-        snprintf(h_str, sizeof(h_str), "%02d", h12);
-        if (ui_cmf_home_hour) lv_label_set_text(ui_cmf_home_hour, h_str);
-        if (ui_cmf_home_ampm) lv_label_set_text(ui_cmf_home_ampm, (hour >= 12) ? "PM" : "AM");
-    }
-    if (min != s_last_m) {
-        s_last_m = min;
-        char m_str[8];
-        snprintf(m_str, sizeof(m_str), "%02d", min);
-        if (ui_cmf_home_min) lv_label_set_text(ui_cmf_home_min, m_str);
-    }
-    if (sec != s_last_s) {
-        s_last_s = sec;
-        char s_str[8];
-        snprintf(s_str, sizeof(s_str), "%02d", sec);
-        if (ui_cmf_home_sec) lv_label_set_text(ui_cmf_home_sec, s_str);
-    }
-    if (date_str && ui_cmf_home_date && strncmp(s_last_date, date_str, sizeof(s_last_date) - 1) != 0) {
+    bool changed = (hour != s_last_h || min != s_last_m || sec != s_last_s);
+    if (date_str && strncmp(s_last_date, date_str, sizeof(s_last_date) - 1) != 0) {
         strncpy(s_last_date, date_str, sizeof(s_last_date) - 1);
         s_last_date[sizeof(s_last_date) - 1] = '\0';
-        lv_label_set_text(ui_cmf_home_date, date_str);
+        changed = true;
+    }
+    if (changed) {
+        s_last_h = hour;
+        s_last_m = min;
+        s_last_s = sec;
+        ui_wf_update_time(hour, min, sec, s_last_date);
     }
 
     ui_lvgl_unlock();
 }
 
 void ui_update_battery(float voltage, float percentage, bool is_charging) {
-    if (!lvgl_ready) return;
+    (void)voltage;
+    (void)is_charging;
+    if (!lvgl_ready || s_display_sleeping) return;
     if (percentage > 100.0f) percentage = 100.0f;
     if (percentage < 0.0f) percentage = 0.0f;
 
-    int pct_i = (int)(percentage + 0.5f);
-    static int s_last_pct = -1;
-    static int s_last_chg = -1;
-    if (pct_i == s_last_pct && (int)is_charging == s_last_chg) return;
+    uint8_t pct_i = (uint8_t)(percentage + 0.5f);
+    if (pct_i == s_cur_batt) return;
     if (!ui_lvgl_lock()) return;
-    s_last_pct = pct_i;
-    s_last_chg = (int)is_charging;
-
-    char bat_str[16], cc_str[24];
-    snprintf(bat_str, sizeof(bat_str), "%d%%", pct_i);
-    snprintf(cc_str, sizeof(cc_str), is_charging ? "%d%% CHG" : "%d%%", pct_i);
-
-    if (ui_cmf_pill_batt_val) lv_label_set_text(ui_cmf_pill_batt_val, bat_str);
-    if (ui_cmf_cc_batt) {
-        lv_label_set_text(ui_cmf_cc_batt, cc_str);
-        if (is_charging) {
-            lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0x30D158), LV_PART_MAIN);
-        } else if (pct_i < 20) {
-            lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0xFFD60A), LV_PART_MAIN);
-        } else {
-            lv_obj_set_style_text_color(ui_cmf_cc_batt, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-        }
-    }
-
+    s_cur_batt = pct_i;
+    ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, false);
     ui_lvgl_unlock();
 }
 
 void ui_update_health(uint32_t steps, uint16_t bpm, uint8_t spo2, uint16_t co2) {
-    if (!lvgl_ready) return;
-    static uint32_t s_last_steps = 0xFFFFFFFF;
-    static uint16_t s_last_bpm = 0xFFFF;
-    static uint8_t  s_last_spo2 = 0xFF;
-    if (steps == s_last_steps && bpm == s_last_bpm && spo2 == s_last_spo2) return;
+    (void)spo2;
+    (void)co2;
+    if (!lvgl_ready || s_display_sleeping) return;
+    if (steps == s_cur_steps && bpm == s_cur_bpm) return;
     if (!ui_lvgl_lock()) return;
+    s_cur_steps = steps;
+    s_cur_bpm = bpm;
+    ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, false);
+    ui_lvgl_unlock();
+}
 
-    char buf[32];
-    if (steps != s_last_steps) {
-        s_last_steps = steps;
-        if (ui_cmf_pill_steps_val) {
-            snprintf(buf, sizeof(buf), "%lu", (unsigned long)steps);
-            lv_label_set_text(ui_cmf_pill_steps_val, buf);
-        }
-        if (ui_cmf_act_steps) {
-            snprintf(buf, sizeof(buf), "%lu", (unsigned long)steps);
-            lv_label_set_text(ui_cmf_act_steps, buf);
-        }
-        if (ui_cmf_act_arc) {
-            uint32_t pct = (steps * 100) / 10000;
-            if (pct > 100) pct = 100;
-            lv_arc_set_value(ui_cmf_act_arc, (int16_t)pct);
-        }
-    }
-    if (bpm != s_last_bpm) {
-        s_last_bpm = bpm;
-        if (ui_cmf_hl_bpm_val) {
-            snprintf(buf, sizeof(buf), "%u", bpm);
-            lv_label_set_text(ui_cmf_hl_bpm_val, buf);
-        }
-    }
-    if (spo2 != s_last_spo2) {
-        s_last_spo2 = spo2;
-        if (ui_cmf_hl_spo2_val) {
-            snprintf(buf, sizeof(buf), "%u%%", spo2);
-            lv_label_set_text(ui_cmf_hl_spo2_val, buf);
-        }
-    }
-
+void ui_update_imu(float ax_g, float ay_g) {
+    if (!lvgl_ready || s_display_sleeping || !ui_is_on_home()) return;
+    if (!ui_lvgl_lock()) return;
+    ui_wf_update_imu_eyes(ax_g, ay_g);
     ui_lvgl_unlock();
 }
 
 void ui_music_tick(void) {
-    // CMF Watch Pro media controls are on Utility Hub (0,1) via BLE HID
+}
+
+bool ui_is_display_sleeping(void) {
+    return s_display_sleeping;
+}
+
+bool ui_is_on_home(void) {
+    if (!ui_scr_main || lv_scr_act() != ui_scr_main) return false;
+    if (!ui_main_tileview || !ui_tile_home_obj) return true;
+    return lv_tileview_get_tile_act(ui_main_tileview) == ui_tile_home_obj;
+}
+
+void ui_sleep_screen(void) {
+    if (!lvgl_ready || s_display_sleeping) return;
+    s_display_sleeping = true;
+    vTaskDelay(pdMS_TO_TICKS(60));
+    display_sleep_enter();
+    pwr_manager_set_mode(PWR_MODE_ECO);
+}
+
+void ui_wake_screen(void) {
+    if (!lvgl_ready || !s_display_sleeping) return;
+    pwr_manager_set_mode(PWR_MODE_PERFORMANCE);
+    display_sleep_exit();
+    s_display_sleeping = false;
+}
+
+void ui_open_power_confirm(void) {
+    if (!lvgl_ready) return;
+    if (!ui_lvgl_lock()) return;
+    ui_apps_open("sys_confirm");
+    ui_lvgl_unlock();
+}
+
+void ui_power_off_now(void) {
+    s_display_sleeping = true;
+    vTaskDelay(pdMS_TO_TICKS(60));
+    display_sleep_enter();
+    rtc_gpio_pullup_en(GPIO_NUM_7);
+    rtc_gpio_pulldown_dis(GPIO_NUM_7);
+    esp_sleep_enable_ext0_wakeup(GPIO_NUM_7, 0);
+    esp_deep_sleep_start();
 }
 
 void ui_tile_home(void) {
     if (!lvgl_ready) return;
     if (!ui_lvgl_lock()) return;
 
-    if (lv_scr_act() != ui_scr_cmfpro_main && ui_scr_cmfpro_main != NULL) {
-        lv_disp_load_scr(ui_scr_cmfpro_main);
-    }
-
-    if (ui_scr_cmfpro_main_tileview) {
-        cur_h_tile_idx = 1; // (1, 1) Watchface Home
-        lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, 1, 1, LV_ANIM_ON);
-    }
+    cur_h_tile_idx = 1;
+    ui_apps_close_to_home();
 
     ui_lvgl_unlock();
 }
@@ -955,56 +907,49 @@ void ui_tile_control_center(void) {
     if (!lvgl_ready) return;
     if (!ui_lvgl_lock()) return;
 
-    if (lv_scr_act() != ui_scr_cmfpro_main && ui_scr_cmfpro_main != NULL) {
-        lv_disp_load_scr(ui_scr_cmfpro_main);
+    if (lv_scr_act() != ui_scr_main && ui_scr_main != NULL) {
+        ui_return_home_screen();
     }
 
-    if (ui_scr_cmfpro_main_tileview) {
+    if (ui_main_tileview) {
         ESP_LOGI(TAG, "Navigating to Control Center (1, 2)...");
-        lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, 1, 2, LV_ANIM_ON);
+        lv_obj_set_tile_id(ui_main_tileview, 1, 2, LV_ANIM_ON);
     }
 
     ui_lvgl_unlock();
 }
 
 void ui_tile_next(void) {
-    if (!lvgl_ready || !ui_scr_cmfpro_main_tileview) return;
+    if (!lvgl_ready || !ui_main_tileview) return;
     if (!ui_lvgl_lock()) return;
 
-    if (lv_scr_act() != ui_scr_cmfpro_main && ui_scr_cmfpro_main != NULL) {
-        lv_disp_load_scr(ui_scr_cmfpro_main);
+    if (lv_scr_act() != ui_scr_main && ui_scr_main != NULL) {
+        ui_return_home_screen();
     }
 
     cur_h_tile_idx = (cur_h_tile_idx + 1) % H_TILE_COUNT;
-    lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
+    lv_obj_set_tile_id(ui_main_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
 
     ui_lvgl_unlock();
 }
 
 void ui_tile_prev(void) {
-    if (!lvgl_ready || !ui_scr_cmfpro_main_tileview) return;
+    if (!lvgl_ready || !ui_main_tileview) return;
     if (!ui_lvgl_lock()) return;
 
-    if (lv_scr_act() != ui_scr_cmfpro_main && ui_scr_cmfpro_main != NULL) {
-        lv_disp_load_scr(ui_scr_cmfpro_main);
+    if (lv_scr_act() != ui_scr_main && ui_scr_main != NULL) {
+        ui_return_home_screen();
     }
 
     cur_h_tile_idx = (cur_h_tile_idx + H_TILE_COUNT - 1) % H_TILE_COUNT;
-    lv_obj_set_tile_id(ui_scr_cmfpro_main_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
+    lv_obj_set_tile_id(ui_main_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
 
     ui_lvgl_unlock();
 }
 
 void ui_update_wifi_scan_results(uint16_t count, const void *ap_list_ptr) {
-    if (!lvgl_ready || !ap_list_ptr || count == 0) return;
-    if (!ui_lvgl_lock()) return;
-
-    const wifi_scanned_ap_t *ap_list = (const wifi_scanned_ap_t *)ap_list_ptr;
-    if (ui_cmf_set_wifi_v) {
-        lv_label_set_text(ui_cmf_set_wifi_v, ap_list[0].ssid);
-    }
-
-    ui_lvgl_unlock();
+    (void)count;
+    (void)ap_list_ptr;
 }
 
 

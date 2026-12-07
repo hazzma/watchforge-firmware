@@ -1,0 +1,107 @@
+{
+  "totalBytes": 4180331,
+  "totalKB": 4082.4,
+  "assetCount": 26,
+  "uniqueAssetCount": 26,
+  "dedupSavedBytes": 0,
+  "dedupSavedKB": 0,
+  "limitKB": 8000,
+  "isOverBudget": false,
+  "breakdownByKind": {
+    "activity-track": 117.2,
+    "whole-tile-bg": 3215.9,
+    "per-rect-card": 749.2
+  },
+  "largestAssets": [
+    {
+      "id": "ui_tile_bg_screen_1788372024143_page_1",
+      "tileId": "screen-1788372024143_page-1",
+      "kind": "whole-tile-bg",
+      "dimensions": "410x502",
+      "format": "true_color",
+      "byteSize": 411640,
+      "sizeKB": 402
+    },
+    {
+      "id": "ui_tile_bg_screen_1788404135972_page_1",
+      "tileId": "screen-1788404135972_page-1",
+      "kind": "whole-tile-bg",
+      "dimensions": "410x502",
+      "format": "true_color",
+      "byteSize": 411640,
+      "sizeKB": 402
+    },
+    {
+      "id": "ui_tile_bg_screen_1788364204721_page_1",
+      "tileId": "screen-1788364204721_page-1",
+      "kind": "whole-tile-bg",
+      "dimensions": "410x502",
+      "format": "true_color",
+      "byteSize": 411640,
+      "sizeKB": 402
+    },
+    {
+      "id": "ui_tile_bg_screen_1788364230995_page_1",
+      "tileId": "screen-1788364230995_page-1",
+      "kind": "whole-tile-bg",
+      "dimensions": "410x502",
+      "format": "true_color",
+      "byteSize": 411640,
+      "sizeKB": 402
+    },
+    {
+      "id": "ui_tile_bg_screen_1788364292989_page_1",
+      "tileId": "screen-1788364292989_page-1",
+      "kind": "whole-tile-bg",
+      "dimensions": "410x502",
+      "format": "true_color",
+      "byteSize": 411640,
+      "sizeKB": 402
+    },
+    {
+      "id": "ui_tile_bg_screen_1788364299082_page_1",
+      "tileId": "screen-1788364299082_page-1",
+      "kind": "whole-tile-bg",
+      "dimensions": "410x502",
+      "format": "true_color",
+      "byteSize": 411640,
+      "sizeKB": 402
+    },
+    {
+      "id": "ui_tile_bg_screen_1788364312243_page_1",
+      "tileId": "screen-1788364312243_page-1",
+      "kind": "whole-tile-bg",
+      "dimensions": "410x502",
+      "format": "true_color",
+      "byteSize": 411640,
+      "sizeKB": 402
+    },
+    {
+      "id": "ui_tile_bg_screen_1788364338798_page_1",
+      "tileId": "screen-1788364338798_page-1",
+      "kind": "whole-tile-bg",
+      "dimensions": "410x502",
+      "format": "true_color",
+      "byteSize": 411640,
+      "sizeKB": 402
+    },
+    {
+      "id": "ui_baked_rect_widget_1788150637703_1",
+      "tileId": "screen-1784282057501",
+      "kind": "per-rect-card",
+      "dimensions": "330x244",
+      "format": "true_color_alpha",
+      "byteSize": 241560,
+      "sizeKB": 235.9
+    },
+    {
+      "id": "ui_baked_rect_widget_1788153673036_1",
+      "tileId": "screen-1784282057501",
+      "kind": "per-rect-card",
+      "dimensions": "330x140",
+      "format": "true_color_alpha",
+      "byteSize": 138600,
+      "sizeKB": 135.4
+    }
+  ]
+}

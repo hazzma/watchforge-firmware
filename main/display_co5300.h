@@ -22,6 +22,7 @@
 #define LCD_ROW_OFFSET 0
 
 #define COLOR_CYAN_FIX 0x07FE
+#define SMART_TE_WINDOW_US 6000
 
 esp_err_t display_co5300_init(void);
 void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h);
@@ -30,10 +31,19 @@ void display_wait_flush_done(void);
 bool display_wait_te_smart(void);
 void display_fill_screen(uint16_t color);
 void display_set_brightness(uint8_t level);
+void display_apply_pending_brightness(void);
+void display_sleep_enter(void);
+void display_sleep_exit(void);
+bool display_is_sleeping(void);
 bool display_wait_te(uint32_t timeout_ms);
 void display_set_te_smart_window_us(uint32_t window_us);
 uint32_t display_get_last_dma_time_us(void);
 uint32_t display_get_last_te_elapsed_us(void);
+uint32_t display_get_last_spi_cmd_time_us(void);
+uint32_t display_get_last_queue_block_time_us(void);
+uint32_t display_get_last_buf_wait_time_us(void);
+bool display_sync_slice_te(int16_t y1, int16_t y2);
+
 
 
 #endif // DISPLAY_CO5300_H

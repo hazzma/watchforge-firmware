@@ -16,11 +16,15 @@ static spi_device_handle_t spi_dev = NULL;
 static SemaphoreHandle_t s_te_sem = NULL;
 static volatile uint32_t s_last_te_time_us = 0;
 static volatile uint32_t s_last_te_elapsed_us = 0;
-static uint32_t s_te_smart_window_us = 4000;
+static uint32_t s_te_smart_window_us = SMART_TE_WINDOW_US;
 static SemaphoreHandle_t s_dma_flush_sem = NULL;
 static volatile bool s_dma_flush_in_progress = false;
 static volatile uint32_t s_last_dma_start_us = 0;
 static volatile uint32_t s_last_dma_duration_us = 0;
+static volatile int s_pending_brightness = -1;
+static uint8_t s_saved_brightness = 0xD2; // Default ~82%
+static volatile bool s_display_sleeping = false;
+static volatile int s_in_flight_chunks = 0;
 
 void display_set_te_smart_window_us(uint32_t window_us) {
     s_te_smart_window_us = window_us;
@@ -33,6 +37,15 @@ uint32_t display_get_last_dma_time_us(void) {
 uint32_t display_get_last_te_elapsed_us(void) {
     return s_last_te_elapsed_us;
 }
+
+static volatile uint32_t s_last_spi_cmd_time_us = 0;
+static volatile uint32_t s_last_queue_block_time_us = 0;
+static volatile uint32_t s_last_buf_wait_time_us = 0;
+
+uint32_t display_get_last_spi_cmd_time_us(void) { return s_last_spi_cmd_time_us; }
+uint32_t display_get_last_queue_block_time_us(void) { return s_last_queue_block_time_us; }
+uint32_t display_get_last_buf_wait_time_us(void) { return s_last_buf_wait_time_us; }
+
 
 static void IRAM_ATTR te_gpio_isr_handler(void *arg) {
     s_last_te_time_us = esp_timer_get_time();
@@ -78,10 +91,49 @@ bool display_wait_te_smart(void) {
     return (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(18)) == pdTRUE);
 }
 
-void display_wait_flush_done(void) {
-    if (s_dma_flush_in_progress && s_dma_flush_sem) {
-        xSemaphoreTake(s_dma_flush_sem, portMAX_DELAY);
+
+bool IRAM_ATTR display_sync_slice_te(int16_t y1, int16_t y2) {
+    if (!s_te_sem || s_te_smart_window_us == 0xFFFFFFFF) return true;
+
+    // ANTI-TEARING: Hard TE-gate on first slice only.
+    // Rationale: Scanline estimation is inherently inaccurate on AMOLED panels
+    // (non-linear scan, variable blanking). Instead, we do a hard TE wait at
+    // frame start, then blast all remaining slices ASAP. At 80MHz QSPI, all
+    // 5 slices transfer in ~10.3ms, well within the 16.67ms panel period.
+    // Heavy tiles (>16.67ms render) will cleanly drop frames instead of tearing.
+    if (y1 == 0) {
+        // Always hard-wait for the next TE rising edge (drain any stale pulse first)
+        xSemaphoreTake(s_te_sem, 0);
+        return (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(18)) == pdTRUE);
     }
+
+    // Middle/lower slices: no delay, blast immediately after DMA buffer is free.
+    // The panel is in vertical blanking or early scan — our 10.3ms transfer
+    // window fits comfortably within the 16.67ms panel period.
+    return true;
+}
+
+void display_wait_flush_done(void) {
+    if (!spi_dev) return;
+    uint64_t t0 = esp_timer_get_time();
+
+    // Drain all queued transactions from the SPI driver to guarantee hardware queue is 100% idle
+    while (s_in_flight_chunks > 0) {
+        spi_transaction_t *r_trans = NULL;
+        esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, portMAX_DELAY);
+        if (err == ESP_OK) {
+            s_in_flight_chunks--;
+        } else {
+            break;
+        }
+    }
+
+    if (s_dma_flush_sem) {
+        xSemaphoreTake(s_dma_flush_sem, 0); // Drain stale sem
+    }
+
+    s_last_buf_wait_time_us = (uint32_t)(esp_timer_get_time() - t0);
+    s_dma_flush_in_progress = false;
 }
 
 bool display_wait_te(uint32_t timeout_ms) {
@@ -90,10 +142,6 @@ bool display_wait_te(uint32_t timeout_ms) {
     return (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE);
 }
 
-
-// Static DMA-capable internal buffers for register parameters
-static uint8_t s_cmd_data8 = 0;
-static uint8_t s_cmd_data16[4] = {0};
 
 #define CS_LOW()   gpio_set_level(LCD_CS_PIN, 0)
 #define CS_HIGH()  gpio_set_level(LCD_CS_PIN, 1)
@@ -111,12 +159,11 @@ static void write_cmd(uint8_t cmd) {
 
 static void write_cmd_data8(uint8_t cmd, uint8_t data) {
     CS_LOW();
-    s_cmd_data8 = data;
     spi_transaction_ext_t t = {0};
-    t.base.flags = 0;
+    t.base.flags = SPI_TRANS_USE_TXDATA;
     t.base.cmd = 0x02;
     t.base.addr = ((uint32_t)cmd) << 8;
-    t.base.tx_buffer = &s_cmd_data8;
+    t.base.tx_data[0] = data;
     t.base.length = 8;
     spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
     CS_HIGH();
@@ -124,23 +171,59 @@ static void write_cmd_data8(uint8_t cmd, uint8_t data) {
 
 static void write_cmd_data16_data16(uint8_t cmd, uint16_t d1, uint16_t d2) {
     CS_LOW();
-    s_cmd_data16[0] = (uint8_t)(d1 >> 8);
-    s_cmd_data16[1] = (uint8_t)(d1 & 0xFF);
-    s_cmd_data16[2] = (uint8_t)(d2 >> 8);
-    s_cmd_data16[3] = (uint8_t)(d2 & 0xFF);
     spi_transaction_ext_t t = {0};
-    t.base.flags = 0;
+    t.base.flags = SPI_TRANS_USE_TXDATA;
     t.base.cmd = 0x02;
     t.base.addr = ((uint32_t)cmd) << 8;
-    t.base.tx_buffer = s_cmd_data16;
+    t.base.tx_data[0] = (uint8_t)(d1 >> 8);
+    t.base.tx_data[1] = (uint8_t)(d1 & 0xFF);
+    t.base.tx_data[2] = (uint8_t)(d2 >> 8);
+    t.base.tx_data[3] = (uint8_t)(d2 & 0xFF);
     t.base.length = 32;
     spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
     CS_HIGH();
 }
 
 void display_set_brightness(uint8_t level) {
-    if (!spi_dev) return;
-    write_cmd_data8(0x51, level);
+    // Non-blocking stage: updates pending brightness without touching SPI bus in user thread!
+    s_pending_brightness = level;
+}
+
+void display_apply_pending_brightness(void) {
+    if (s_pending_brightness >= 0 && spi_dev && !s_display_sleeping) {
+        uint8_t b = (uint8_t)s_pending_brightness;
+        s_saved_brightness = b;
+        s_pending_brightness = -1;
+        display_wait_flush_done();
+        write_cmd_data8(0x51, b);
+        ESP_LOGD(TAG, "Hardware AMOLED brightness applied safely: 0x%02X (%d)", b, b);
+    }
+}
+
+void display_sleep_enter(void) {
+    if (!spi_dev || s_display_sleeping) return;
+    s_display_sleeping = true;
+    display_wait_flush_done();
+    write_cmd(0x28); // Display OFF
+    vTaskDelay(pdMS_TO_TICKS(20));
+    write_cmd(0x10); // Sleep IN
+    vTaskDelay(pdMS_TO_TICKS(120));
+    ESP_LOGI(TAG, "CO5300 AMOLED entered Sleep Mode");
+}
+
+void display_sleep_exit(void) {
+    if (!spi_dev || !s_display_sleeping) return;
+    write_cmd(0x11); // Sleep OUT
+    vTaskDelay(pdMS_TO_TICKS(120));
+    write_cmd(0x29); // Display ON
+    vTaskDelay(pdMS_TO_TICKS(20));
+    write_cmd_data8(0x51, s_saved_brightness);
+    s_display_sleeping = false;
+    ESP_LOGI(TAG, "CO5300 AMOLED exited Sleep Mode (brightness=0x%02X)", s_saved_brightness);
+}
+
+bool display_is_sleeping(void) {
+    return s_display_sleeping;
 }
 
 void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h) {
@@ -211,9 +294,11 @@ void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int
     uint16_t y0 = y + LCD_ROW_OFFSET;
     uint16_t y1 = y + h - 1 + LCD_ROW_OFFSET;
 
+    uint64_t t_cmd0 = esp_timer_get_time();
     write_cmd_data16_data16(0x2A, x0, x1);
     write_cmd_data16_data16(0x2B, y0, y1);
     write_cmd(0x2C); // Memory Write Start
+    s_last_spi_cmd_time_us = (uint32_t)(esp_timer_get_time() - t_cmd0);
 
     uint32_t total_bytes = (uint32_t)w * h * 2;
     const uint8_t *ptr = (const uint8_t *)bitmap;
@@ -225,6 +310,7 @@ void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int
     s_last_dma_start_us = esp_timer_get_time();
     s_dma_flush_in_progress = true;
 
+    uint64_t t_q0 = esp_timer_get_time();
     while (total_bytes > 0 && chunk_idx < 4) {
         uint32_t chunk = (total_bytes > MAX_DMA_CHUNK) ? MAX_DMA_CHUNK : total_bytes;
         spi_transaction_ext_t *t = &s_async_trans_pool[chunk_idx];
@@ -255,8 +341,10 @@ void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int
         }
 
         spi_device_queue_trans(spi_dev, (spi_transaction_t *)t, portMAX_DELAY);
+        s_in_flight_chunks++;
         chunk_idx++;
     }
+    s_last_queue_block_time_us = (uint32_t)(esp_timer_get_time() - t_q0);
 }
 
 void display_fill_screen(uint16_t color) {

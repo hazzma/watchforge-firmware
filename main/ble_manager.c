@@ -1,0 +1,331 @@
+#include "ble_manager.h"
+#include <string.h>
+#include <stdio.h>
+#include "esp_log.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+
+static const char *TAG = "BLE_MGR";
+
+// Custom 16-bit UUIDs for WatchForge
+// Service: 0xFFE0
+// Char 1 (Telemetry Notify): 0xFFE1
+// Char 2 (Time Sync Write):  0xFFE2
+// Char 3 (Notif / Call):     0xFFE3
+// Char 4 (Wi-Fi Prov):       0xFFE4
+static const ble_uuid16_t svc_uuid = BLE_UUID16_INIT(0xFFE0);
+static const ble_uuid16_t chr_telemetry_uuid = BLE_UUID16_INIT(0xFFE1);
+static const ble_uuid16_t chr_time_uuid = BLE_UUID16_INIT(0xFFE2);
+static const ble_uuid16_t chr_notif_uuid = BLE_UUID16_INIT(0xFFE3);
+static const ble_uuid16_t chr_wifi_uuid = BLE_UUID16_INIT(0xFFE4);
+
+static uint16_t s_telemetry_val_handle = 0;
+static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static char s_device_name[32] = "WatchForge-S3";
+
+static ble_time_sync_cb_t s_time_cb = NULL;
+static ble_notif_cb_t s_notif_cb = NULL;
+static ble_call_cb_t s_call_cb = NULL;
+static ble_wifi_prov_cb_t s_wifi_cb = NULL;
+static ble_device_scanned_cb_t s_scan_dev_cb = NULL;
+
+static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt, void *arg);
+
+static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &svc_uuid.u,
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                // Telemetry Characteristic (Notify / Read)
+                .uuid = &chr_telemetry_uuid.u,
+                .access_cb = gatt_svr_chr_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                .val_handle = &s_telemetry_val_handle,
+            },
+            {
+                // Time Sync Characteristic (Write / Read)
+                .uuid = &chr_time_uuid.u,
+                .access_cb = gatt_svr_chr_access,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_READ,
+            },
+            {
+                // Notification & In-Call Alerts (Write)
+                .uuid = &chr_notif_uuid.u,
+                .access_cb = gatt_svr_chr_access,
+                .flags = BLE_GATT_CHR_F_WRITE,
+            },
+            {
+                // Wi-Fi Provisioning (Write)
+                .uuid = &chr_wifi_uuid.u,
+                .access_cb = gatt_svr_chr_access,
+                .flags = BLE_GATT_CHR_F_WRITE,
+            },
+            {
+                0, // End of characteristics
+            }
+        },
+    },
+    {
+        0, // End of services
+    },
+};
+
+static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    uint16_t uuid16 = ble_uuid_u16(ctxt->chr->uuid);
+
+    switch (uuid16) {
+        case 0xFFE1: // Telemetry read
+            if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+                uint8_t dummy[8] = {0};
+                os_mbuf_append(ctxt->om, dummy, sizeof(dummy));
+                return 0;
+            }
+            break;
+
+        case 0xFFE2: // Time sync
+            if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+                uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+                uint8_t buf[16] = {0};
+                os_mbuf_copydata(ctxt->om, 0, len < 16 ? len : 15, buf);
+
+                // Payload format: 4 bytes Unix timestamp (little-endian) + 2 bytes timezone offset
+                if (len >= 4) {
+                    uint32_t epoch = (uint32_t)(buf[0] | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24));
+                    int16_t tz = 0;
+                    if (len >= 6) {
+                        tz = (int16_t)(buf[4] | (buf[5] << 8));
+                    }
+                    ESP_LOGI(TAG, "BLE Time sync received: epoch=%lu, tz=%d min", (unsigned long)epoch, tz);
+                    if (s_time_cb) {
+                        s_time_cb(epoch, tz);
+                    }
+                }
+                return 0;
+            }
+            break;
+
+        case 0xFFE3: // Notification / Call Alert
+            if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+                uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+                char str_buf[128] = {0};
+                os_mbuf_copydata(ctxt->om, 0, len < 127 ? len : 127, str_buf);
+
+                // Protocol: "CALL:<caller_name>" or "MSG:<sender>|<text>"
+                if (strncmp(str_buf, "CALL:", 5) == 0) {
+                    if (s_call_cb) s_call_cb(str_buf + 5, true);
+                } else if (strncmp(str_buf, "MSG:", 4) == 0) {
+                    char *sep = strchr(str_buf + 4, '|');
+                    if (sep) {
+                        *sep = '\0';
+                        if (s_notif_cb) s_notif_cb(str_buf + 4, sep + 1);
+                    } else {
+                        if (s_notif_cb) s_notif_cb("Notice", str_buf + 4);
+                    }
+                }
+                return 0;
+            }
+            break;
+
+        case 0xFFE4: // Wi-Fi Provisioning
+            if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+                uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+                char cred_buf[96] = {0};
+                os_mbuf_copydata(ctxt->om, 0, len < 95 ? len : 95, cred_buf);
+
+                // Protocol: "<SSID>|<PASSWORD>"
+                char *sep = strchr(cred_buf, '|');
+                if (sep) {
+                    *sep = '\0';
+                    const char *ssid = cred_buf;
+                    const char *pass = sep + 1;
+                    ESP_LOGI(TAG, "BLE Wi-Fi provisioning credentials received for SSID: '%s'", ssid);
+                    if (s_wifi_cb) s_wifi_cb(ssid, pass);
+                }
+                return 0;
+            }
+            break;
+
+        default:
+            break;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static int ble_gap_event(struct ble_gap_event *event, void *arg);
+
+static void ble_advertise(void) {
+    struct ble_gap_adv_params adv_params;
+    struct ble_hs_adv_fields fields;
+    int rc;
+
+    memset(&fields, 0, sizeof(fields));
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.name = (uint8_t *)s_device_name;
+    fields.name_len = strlen(s_device_name);
+    fields.name_is_complete = 1;
+
+    rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "Failed to set advertising data; rc=%d", rc);
+        return;
+    }
+
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    adv_params.itvl_min = BLE_GAP_ADV_FAST_INTERVAL1_MIN;
+    adv_params.itvl_max = BLE_GAP_ADV_FAST_INTERVAL1_MAX;
+
+    rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER,
+                           &adv_params, ble_gap_event, NULL);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "Failed to start advertising; rc=%d", rc);
+    } else {
+        ESP_LOGI(TAG, "BLE Advertising started as '%s' (Fast interval)", s_device_name);
+    }
+}
+
+static int ble_gap_event(struct ble_gap_event *event, void *arg) {
+    switch (event->type) {
+        case BLE_GAP_EVENT_CONNECT:
+            if (event->connect.status == 0) {
+                s_conn_handle = event->connect.conn_handle;
+                ESP_LOGI(TAG, "BLE Companion App Connected! Conn Handle: %d", s_conn_handle);
+            } else {
+                s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+                ble_advertise();
+            }
+            return 0;
+
+        case BLE_GAP_EVENT_DISCONNECT:
+            ESP_LOGW(TAG, "BLE Companion App Disconnected (reason: %d)", event->disconnect.reason);
+            s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            ble_advertise();
+            return 0;
+
+        case BLE_GAP_EVENT_DISC: {
+            struct ble_gap_disc_desc *disc = &event->disc;
+            char addr_str[18] = {0};
+            snprintf(addr_str, sizeof(addr_str), "%02x:%02x:%02x:%02x:%02x:%02x",
+                     disc->addr.val[5], disc->addr.val[4], disc->addr.val[3],
+                     disc->addr.val[2], disc->addr.val[1], disc->addr.val[0]);
+
+            struct ble_hs_adv_fields fields;
+            char dev_name[32] = "BLE Device";
+            if (ble_hs_adv_parse_fields(&fields, disc->data, disc->length_data) == 0) {
+                if (fields.name_len > 0) {
+                    size_t cpy_len = fields.name_len < 31 ? fields.name_len : 31;
+                    memcpy(dev_name, fields.name, cpy_len);
+                    dev_name[cpy_len] = '\0';
+                }
+            }
+            if (s_scan_dev_cb) {
+                s_scan_dev_cb(dev_name, addr_str, disc->rssi);
+            }
+            return 0;
+        }
+
+        default:
+            return 0;
+    }
+}
+
+static void ble_app_on_sync(void) {
+    ble_advertise();
+}
+
+static void ble_host_task(void *param) {
+    ESP_LOGI(TAG, "BLE Host Task running on Core %d", xPortGetCoreID());
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+esp_err_t ble_manager_init(const char *device_name) {
+    if (device_name) {
+        strncpy(s_device_name, device_name, sizeof(s_device_name) - 1);
+        s_device_name[sizeof(s_device_name) - 1] = '\0';
+    }
+
+    esp_err_t ret = nimble_port_init();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to init NimBLE port: %d", ret);
+        return ret;
+    }
+
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+
+    ble_svc_gap_device_name_set(s_device_name);
+
+    int rc = ble_gatts_count_cfg(gatt_svr_svcs);
+    if (rc != 0) return ESP_FAIL;
+
+    rc = ble_gatts_add_svcs(gatt_svr_svcs);
+    if (rc != 0) return ESP_FAIL;
+
+    ble_hs_cfg.sync_cb = ble_app_on_sync;
+
+    // Run host task pinned to Core 0 (Priority 3)
+    nimble_port_freertos_init(ble_host_task);
+
+    ESP_LOGI(TAG, "BLE Manager initialized successfully");
+    return ESP_OK;
+}
+
+esp_err_t ble_manager_start_advertising(void) {
+    ble_advertise();
+    return ESP_OK;
+}
+
+bool ble_manager_is_connected(void) {
+    return (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
+}
+
+esp_err_t ble_manager_send_telemetry(uint16_t bpm, uint8_t spo2, uint32_t steps, float batt_pct) {
+    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t payload[8];
+    payload[0] = (uint8_t)(bpm & 0xFF);
+    payload[1] = (uint8_t)((bpm >> 8) & 0xFF);
+    payload[2] = spo2;
+    payload[3] = (uint8_t)batt_pct;
+    payload[4] = (uint8_t)(steps & 0xFF);
+    payload[5] = (uint8_t)((steps >> 8) & 0xFF);
+    payload[6] = (uint8_t)((steps >> 16) & 0xFF);
+    payload[7] = (uint8_t)((steps >> 24) & 0xFF);
+
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(payload, sizeof(payload));
+    if (om) {
+        int rc = ble_gatts_notify_custom(s_conn_handle, s_telemetry_val_handle, om);
+        return (rc == 0) ? ESP_OK : ESP_FAIL;
+    }
+    return ESP_ERR_NO_MEM;
+}
+
+esp_err_t ble_manager_start_scan(uint32_t duration_ms) {
+    struct ble_gap_disc_params disc_params;
+    memset(&disc_params, 0, sizeof(disc_params));
+    disc_params.passive = 0;
+    disc_params.itvl = 0x0010;
+    disc_params.window = 0x0010;
+    disc_params.filter_duplicates = 1;
+
+    int32_t duration_ticks = (int32_t)duration_ms;
+    int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, duration_ticks, &disc_params, ble_gap_event, NULL);
+    return (rc == 0) ? ESP_OK : ESP_FAIL;
+}
+
+void ble_manager_set_time_sync_cb(ble_time_sync_cb_t cb) { s_time_cb = cb; }
+void ble_manager_set_notif_cb(ble_notif_cb_t cb) { s_notif_cb = cb; }
+void ble_manager_set_call_cb(ble_call_cb_t cb) { s_call_cb = cb; }
+void ble_manager_set_wifi_prov_cb(ble_wifi_prov_cb_t cb) { s_wifi_cb = cb; }
+void ble_manager_set_device_scanned_cb(ble_device_scanned_cb_t cb) { s_scan_dev_cb = cb; }

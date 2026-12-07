@@ -26,5 +26,17 @@ void ui_music_tick(void);
 void ui_tile_next(void);
 void ui_tile_prev(void);
 void ui_tile_home(void);
+void ui_tile_control_center(void);
+
+bool ui_is_display_sleeping(void);
+bool ui_is_on_home(void);
+void ui_sleep_screen(void);
+void ui_wake_screen(void);
+void ui_open_power_confirm(void);
+void ui_power_off_now(void);
+void ui_update_imu(float ax_g, float ay_g);
+
+struct wifi_scanned_ap_s;
+void ui_update_wifi_scan_results(uint16_t count, const void *ap_list_ptr);
 
 #endif // UI_INTEGRATION_H

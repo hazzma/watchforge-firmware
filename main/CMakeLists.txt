@@ -8,6 +8,9 @@ idf_component_register(
         "max17048.c"
         "lsm6dso.c"
         "ui_integration.c"
+        "wifi_manager.c"
+        "ble_manager.c"
+        "pwr_manager.c"
         ${UI_SRCS}
     INCLUDE_DIRS
         "."
@@ -18,7 +21,6 @@ idf_component_register(
         driver
         esp_driver_usb_serial_jtag
         esp_lcd
-        
         vfs
         esp_timer
         freertos
@@ -26,4 +28,10 @@ idf_component_register(
         esp_psram
         esp_common
         nvs_flash
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_pm
+        bt
 )
+ 

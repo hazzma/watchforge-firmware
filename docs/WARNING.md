@@ -23,6 +23,7 @@ Dokumen ini berisi panduan komprehensif, arsitektur performa tinggi 60 FPS, sert
 | **Scroll Physics & Cards**| Matikan `LV_OBJ_FLAG_SCROLL_ELASTIC` pada container list panjang (Settings/Koloro) dan sederhanakan radius/border card. | **JANGAN** menjalankan efek pegas elastis dan corner radius kompleks pada puluhan card sekaligus di layar resolusi tinggi. |
 | **Charging & Power** | Set GPIO 42 = HIGH secara default saat boot, pasang Pull-Up di GPIO 1, dan gunakan *Micro-Pulse Sensing* saat stop charging aktif. | **JANGAN** membiarkan GPIO 42 LOW permanen tanpa pulse check saat kabel USB dicolok → *Membuat MCU buta status colokan kabel USB*. |
 | **Touchscreen Cold-Boot** | Beri jeda 100ms setelah power ON, tahan `INT` HIGH selama 200ms pasca-reset, gunakan I2C 100kHz, dan pasang auto-recovery HW reset. | **JANGAN** langsung reset/baca I2C saat VDD masih ramping-up, dan jangan lepas `INT` sebelum 150ms → *Menyebabkan touch hang / salah masuk mode*. |
+| **SPI DMA Concurrency & Brightness** | Drain antrean SPI driver (`spi_device_get_trans_result()`), gunakan `SPI_TRANS_USE_TXDATA` FIFO untuk register AMOLED, dan stage nilai kecerahan ke jeda frame. | **JANGAN** memanggil `spi_device_polling_transmit()` saat transaksi DMA masih in-flight (`cur_trans > 0`) atau langsung dari callback sentuh UI → *Memicu Kernel Panic assert(0) dan deadlock bus*. |
 
 ---
 
@@ -526,3 +527,196 @@ Menghitung rumus ini sebanyak 78.000 kali per slice frame secara software (bahka
    Ganti nilai warna card di builder dari abu-abu transparan menjadi abu-abu pekat (misal: HEX `#1E1E1E` atau `#252528` dengan `opacity = 100%` / `255`).
 2. **Dampak:**
    LVGL akan mendeteksi card sebagai `LV_OPA_COVER`. CPU tidak perlu lagi membaca piksel wallpaper di bawah card dan tidak perlu menghitung alpha-blending math. Frame rate pada Health tile diproyeksikan melonjak dari **19 FPS $\rightarrow$ 35-45 FPS**.
+
+
+---
+
+## 📌 19. CHECKPOINT PROGRESS & PENCABANGAN ARSITEKTUR (Library 8 Smart-Bake & Tearing Triage)
+
+> **Tanggal Checkpoint:** 14 September 2026  
+> **Status Firmware:** WatchForge UI Library (8) + ESP-IDF FreeRTOS + CO5300 80MHz QSPI  
+> **Kondisi Board:** Ter-flash live, 16 widget smart-baked aktif, tombol Control Center interaktif.
+
+---
+
+### 📊 A. Pencapaian & Status Saat Ini (Current Progress Milestone)
+
+1. **Smart-Bake Pre-rendered Rectangles (16 Widget):**
+   - Menggantikan kalkulasi CPU runtime untuk geometri lingkaran Pythagoras ($x^2 + y^2 \le r^2$), double-masking border konsentris 1px, dan subpixel anti-aliasing.
+   - **Komponen yang telah resmi di-bake menjadi Image (`lv_img_create`):**
+     - **Control Center:** 6 tombol cepat (`ui_widget_1788153683900_6..11`: Wi-Fi, Bluetooth, Flashlight, Rotate, Torch, DND) lengkap dengan `LV_OBJ_FLAG_CLICKABLE`, `LV_STATE_PRESSED` darken recolor (40 opa), dan label bubbling.
+     - **Health Tile (Tile 3,1):** Kartu Heart Rate (`1788153673036_1`), SpO2 (`_6`), Stress (`_10`), dan Sleep (`_14`).
+     - **Music Player (Tile 2,1):** Badan kartu (`1788150637703_1`) dan Album Art (`_2`).
+     - **Activity Rings & Settings:** Kartu statis pendukung.
+2. **Kinerja yang Terukur (Live Benchmarks):**
+   - **Baseline Idle CPU:** 0% – 2.6% (Sangat hemat daya, stabil).
+   - **Active Swipe Throughput:** Naik dari ~14–17 FPS ke **18.7 – 20.9 FPS**.
+   - **Responsivitas Sentuh:** 200 Hz touch interrupt reading via CST9217 Core 0.
+
+---
+
+### ⚠️ B. Critical Finding: Mengapa Tearing Muncul Sangat Nyata di Heart Rate & Music Player?
+
+Meskipun FPS naik, user melaporkan **tearing horizontal yang sangat terasa** terutama saat menampilkan atau menggeser kartu Heart Rate dan Music Player.
+
+#### Akar Masalah Teknis (The Anatomy of the Tearing Bug):
+1. **Format Image `LV_IMG_CF_TRUE_COLOR_ALPHA` (3 Bytes/Pixel):**
+   - Kartu Music (330×244 px = 80.520 piksel = 241 KB) dan Kartu Heart Rate (330×140 px = 46.200 piksel = 138 KB) di-export dengan channel Alpha.
+   - Analisis piksel menunjukkan **99.4% piksel kartu adalah solid opaque (`Alpha = 255`)**, hanya 0.6% piksel pojok yang transparan.
+   - **Dampak di LVGL:** Karena formatnya Alpha, LVGL menganggap seluruh area kartu transparan. LVGL **terpaksa menggambar ulang seluruh wallpaper dari Octal PSRAM di bawah kartu**, lalu membaca data 3-byte dari SPI Flash dan mengeksekusi software alpha-blending per piksel.
+   - Total waktu render 5 slice untuk frame tersebut membengkak menjadi **45 – 50 ms**.
+2. **Tabrakan Fisik Slice vs Panel Scan Beam:**
+   - Firmware menggunakan buffer 100 baris (5 slice terpisah per frame).
+   - Slice 0 menunggu TE V-Sync ($T = 0\text{ ms}$).
+   - Karena render CPU berat, Slice 2 dan Slice 3 baru dikirim ke GRAM di $T \approx 28\text{ ms} - 38\text{ ms}$.
+   - Padahal panel AMOLED CO5300 membaca GRAM untuk menyalakan piksel setiap **16.67 ms (60Hz)**.
+   - Pada $T = 28\text{ ms}$, berkas scan internal panel sudah masuk siklus kedua dan sedang membaca baris 200–350 di dalam GRAM.
+   - Di saat yang bersamaan, DMA SPI sedang menulis data baru Slice 2 dan 3 di baris 200–350 tersebut.
+   - **Tabrakan (collision) ini menghasilkan garis robekan horizontal (*tearing line*) tepat di tengah kartu Heart Rate dan Music Player!**
+
+---
+
+### 🔀 C. Rencana Pencabangan Solusi (Branching Node)
+
+Sebelum melangkah lebih jauh, dua jalur solusi telah dipetakan:
+
+```
+                  ┌─────────────────────────────────────────────────────────┐
+                  │ CHECKPOINT PROGRESS: LIBRARY 8 SMART-BAKE (TEARING BUG) │
+                  └────────────────────────────┬────────────────────────────┘
+                                               │
+                      ┌────────────────────────┴────────────────────────┐
+                      ▼                                                 ▼
+        ┌───────────────────────────┐                     ┌───────────────────────────┐
+        │   CABANG OPSI A (EXPORTER)│                     │    CABANG OPSI B (DRIVER) │
+        │    RGB565 OPAQUE IMAGE    │                     │   FULL-FRAME PSRAM BUFFER │
+        └─────────────┬─────────────┘                     └─────────────┬─────────────┘
+                      │                                                 │
+      • Ubah format kartu di exporter                   • Alokasikan 411 KB Full Frame
+        menjadi TRUE_COLOR (2 bytes/px).                  di 8MB Octal PSRAM (Direct).
+      • LVGL kenali sebagai LV_OPA_COVER:               • LVGL render bebas di background
+        SKIP render wallpaper belakangnya!                (10ms, 30ms, 50ms tanpa putus).
+      • Ukuran file turun 33%.                          • Selesai 1 frame: tunggu TE V-Sync,
+      • Render time turun < 16 ms.                        lalu semprot 410x502 dalam 1x DMA
+      • Tearing hilang secara natural.                    transfer (hanya butuh 10.29 ms).
+                                                        • 10.29ms < 16.67ms: Secara fisik
+                                                          MUSTAHIL terjadi tearing (100%).
+```
+
+*Dokumentasi ini disimpan sebagai checkpoint acuan sebelum mengeksekusi salah satu atau kombinasi kedua opsi di atas.*
+
+---
+
+## 🛑 20. Masalah Kritis: Kernel Panic & Crash Saat Mengubah Brightness (SPI DMA Concurrency, Queue Draining & Alignment)
+
+### 🔍 Gejala:
+Perangkat jam tangan langsung mengalami **Kernel Panic / Fatal Exception / CPU Crash** seketika saat user menyentuh atau menggeser slider brightness di Control Center (terutama ketika slider diturunkan nilainya atau digeser dengan cepat). Akibatnya display freeze atau modul melakukan panic reboot terus-menerus.
+
+---
+
+### 🧩 Tiga Akar Masalah Teknis Utama (Root Cause Analysis):
+
+#### 1. SPI Master Driver Concurrency Deadlock (`handle->cur_trans == 0` Assert Abort):
+- Rendering frame LVGL berjalan asinkron menggunakan antrean hardware DMA via `spi_device_queue_trans(spi_dev, ...)`.
+- Setiap frame dipecah menjadi beberapa chunk (hingga 4 chunk per slice).
+- **Kesalahan Fatal:** Transaksi DMA yang telah di-queue sebelumnya **TIDAK PERNAH DI-DRAIN** dari antrean internal driver ESP-IDF menggunakan `spi_device_get_trans_result()`. Handler ISR `spi_post_transfer_cb` hanya melepaskan binary semaphore `s_dma_flush_sem`, tetapi metadata transaksi di ring buffer driver `spi_master.c` tetap tertinggal sehingga counter transaksi aktif `handle->cur_trans > 0`.
+- Ketika slider digeser, event callback sentuh langsung memanggil `display_set_brightness()`, yang mengeksekusi perintah register AMOLED `0x51` via `spi_device_polling_transmit()`.
+- Di dalam source code ESP-IDF `components/driver/spi/spi_master.c`, terdapat baris pengecekan fatal:
+  ```c
+  SPI_CHECK(handle->cur_trans == 0, "polling can't be used while other transactions are in flight", ESP_ERR_INVALID_STATE);
+  ```
+- Begitu fungsi polling mendeteksi `cur_trans > 0`, sistem memicu assertion failure dan langsung mengeksekusi **Kernel Abort / Panic**.
+
+#### 2. Pelanggaran 32-bit DMA Word-Alignment pada Pointer `tx_buffer`:
+- SPI host diinisialisasi dengan channel DMA aktif (`SPI_DMA_CH_AUTO`).
+- Saat DMA aktif pada SPI bus, fungsi transmit ESP-IDF mewajibkan seluruh pointer yang dimasukkan ke `tx_buffer` berada di memori DMA-capable (`MALLOC_CAP_DMA`) dan harus **ter-align 4-byte (32-bit word aligned)**.
+- Implementasi sebelumnya mendefinisikan buffer data register sebagai variabel statis 8-bit biasa:
+  ```c
+  static uint8_t s_cmd_data8 = 0; // ❌ Alamat byte ganjil memicu DMA alignment fault!
+  ```
+- Jika compiler menempatkan variabel ini pada alamat ganjil (misal: `0x3FC9E701`), DMA controller memicu hardware exception atau membaca byte salah saat transfer dijalankan.
+
+#### 3. Cross-Core Bus Contention & Semaphore Race:
+- Driver sentuh CST9217 berjalan di **Core 0** (200 Hz), sedangkan rendering tampilan LVGL berjalan di **Core 1** (Priority 5).
+- Memanggil perintah I/O perangkat keras SPI langsung dari callback sentuh UI di tengah-tengah frame rendering QSPI DMA memicu perebutan bus SPI dan deadlock pada binary semaphore `s_dma_flush_sem` (`portMAX_DELAY`).
+
+---
+
+### ✅ Solusi Arsitektural yang Benar (Arsitektur Staged Zero-Blocking):
+
+Penyelesaian masalah ini memerlukan kombinasi 4 pilar arsitektur:
+
+#### A. Formal SPI DMA Queue Draining:
+Di [display_co5300.c](file:///c:/Users/hanse/Documents/PlatformIO/Projects/ESP32s3_ESPIDF_Amoled_v1/main/display_co5300.c), setiap chunk DMA yang dimasukkan ke antrean dihitung dengan counter `s_in_flight_chunks++`. Pada fungsi `display_wait_flush_done()`, antrean internal driver dikosongkan secara resmi:
+```c
+void display_wait_flush_done(void) {
+    if (!spi_dev) return;
+    uint64_t t0 = esp_timer_get_time();
+
+    // Wajib drain SEMUA transaksi yang di-queue dari internal SPI ring buffer!
+    while (s_in_flight_chunks > 0) {
+        spi_transaction_t *r_trans = NULL;
+        esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, portMAX_DELAY);
+        if (err == ESP_OK) {
+            s_in_flight_chunks--;
+        } else {
+            break;
+        }
+    }
+
+    if (s_dma_flush_sem) {
+        xSemaphoreTake(s_dma_flush_sem, 0); // Drain stale sem
+    }
+
+    s_last_buf_wait_time_us = (uint32_t)(esp_timer_get_time() - t0);
+    s_dma_flush_in_progress = false;
+}
+```
+
+#### B. Direct Hardware FIFO Register (`SPI_TRANS_USE_TXDATA`):
+Untuk perintah register kontrol AMOLED (1 sampai 4 byte seperti Write Brightness `0x51`), **JANGAN PERNAH** menggunakan pointer memori `tx_buffer`. Gunakan array internal `tx_data[4]` yang langsung dipetakan ke register hardware FIFO SPI tanpa melibatkan memori DMA sama sekali:
+```c
+static void write_cmd_data8(uint8_t cmd, uint8_t data) {
+    CS_LOW();
+    spi_transaction_ext_t t = {0};
+    t.base.flags = SPI_TRANS_USE_TXDATA; // ✅ Gunakan FIFO bawaan struct
+    t.base.cmd = 0x02;
+    t.base.addr = ((uint32_t)cmd) << 8;
+    t.base.tx_data[0] = data;           // ✅ Zero-copy, tanpa pointer memori
+    t.base.length = 8;
+    spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
+    CS_HIGH();
+}
+```
+
+#### C. Asynchronous Staged Pipeline (Zero UI Thread Blocking):
+1. Callback sentuh slider LVGL (`bright_slider_event_cb`) **HANYA** menyimpan target nilai ke variabel volatil `s_pending_brightness`:
+   ```c
+   void display_set_brightness(uint8_t level) {
+       // Non-blocking stage: updates pending brightness without touching SPI bus in user thread!
+       s_pending_brightness = level;
+   }
+   ```
+2. Nilai baru hanya dikirimkan ke panel AMOLED pada jeda antar-frame (`display_apply_pending_brightness()`) tepat setelah `display_wait_flush_done()` memastikan DMA hardware 100% idle:
+   ```c
+   void display_apply_pending_brightness(void) {
+       if (s_pending_brightness >= 0 && spi_dev) {
+           uint8_t b = (uint8_t)s_pending_brightness;
+           s_pending_brightness = -1;
+           display_wait_flush_done(); // Pastikan DMA benar-benar idle
+           write_cmd_data8(0x51, b);  // Kirim via FIFO register aman
+       }
+   }
+   ```
+3. Eksekusi `display_apply_pending_brightness()` dipasang pada awal `my_disp_flush()` dan sebelum pelepasan `lvgl_mutex` di loop utama render.
+
+#### D. Proteksi Fail-Safe (Watchdog Auto-Reboot / Anti-Modar):
+Untuk menjamin modul tidak mati permanen / freeze ("modar") jika terjadi unhandled exception, konfigurasi watchdog dan panic handler wajib diaktifkan pada `sdkconfig.defaults`:
+```ini
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=5
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+CONFIG_ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS=0
+```
+Dengan konfigurasi ini, jika CPU Core mengalami hang atau deadlock selama >5 detik, hardware watchdog akan secara instan me-reboot modul dan mengembalikannya ke layar utama.
+
