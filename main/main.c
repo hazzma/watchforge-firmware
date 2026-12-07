@@ -172,13 +172,7 @@ static void sensor_btn_task(void *pvParameters) {
                 }
             }
 
-            // Trigger 1x initial fast Wi-Fi scan at boot (after 3 seconds) to verify live scan
-            static bool initial_scan_done = false;
-            if (!initial_scan_done && now >= 3000) {
-                initial_scan_done = true;
-                ESP_LOGI(TAG, "Triggering automatic initial fast Wi-Fi scan test...");
-                wifi_manager_start_scan();
-            }
+            // Wi-Fi is NOT initialized or auto-scanned at boot (Fase 1.6 low-power rule)
 
             // 2. Read LSM6DSO IMU (Gyro, Accel, Temp)
             lsm6dso_data_t imu = {0};
@@ -240,8 +234,7 @@ void app_main(void) {
     // Starts at 160MHz Balanced mode (smooth 60 FPS LVGL + saves ~30% CPU power)
     pwr_manager_init();
 
-    // 4. Initialize Fast Asynchronous Wi-Fi Manager (STA Mode)
-    wifi_manager_init();
+    // 4. Wi-Fi is NOT initialized at boot (Fase 1.6); initialized on-demand only for Settings/OTA
     wifi_manager_set_scan_cb(on_wifi_scan_done);
     wifi_manager_set_status_cb(on_wifi_status_changed);
 

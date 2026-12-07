@@ -233,6 +233,10 @@ static void process_command(char *line) {
         cmd_batt();
     } else if (strcmp(line, "heap") == 0) {
         cmd_heap();
+    } else if (strcmp(line, "heapinfo") == 0) {
+        heap_caps_print_heap_info(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        heap_caps_print_heap_info(MALLOC_CAP_DMA);
+        fflush(stdout);
     } else if (strcmp(line, "tasks") == 0) {
         cmd_tasks();
     } else if (strcmp(line, "usb on") == 0) {
