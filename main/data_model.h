@@ -49,6 +49,8 @@ void dm_set_ble_connected(bool conn);
 bool dm_get_ble_connected(void);
 void dm_set_weather(int16_t temp_c, bool valid);
 bool dm_get_weather(int16_t *temp_c);
+void dm_set_music(const char *title, const char *artist, bool playing);
+bool dm_get_music(char *title, size_t tlen, char *artist, size_t alen, bool *playing);
 
 // Settings (NVS persisted)
 void dm_set_brightness_pct(uint8_t pct);

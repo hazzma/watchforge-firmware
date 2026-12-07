@@ -21,6 +21,10 @@ typedef struct {
     bool     ble_connected;
     int16_t  weather_temp_c;
     bool     weather_valid;
+    char     music_title[32];
+    char     music_artist[32];
+    bool     music_playing;
+    bool     music_valid;
 
     // Settings
     uint8_t  brightness_pct;
@@ -197,6 +201,25 @@ bool dm_get_weather(int16_t *temp_c) {
     dm_lock();
     bool ok = s_dm.weather_valid;
     if (temp_c) *temp_c = s_dm.weather_temp_c;
+    dm_unlock();
+    return ok;
+}
+
+void dm_set_music(const char *title, const char *artist, bool playing) {
+    dm_lock();
+    snprintf(s_dm.music_title, sizeof(s_dm.music_title), "%s", (title && title[0]) ? title : "Unknown");
+    snprintf(s_dm.music_artist, sizeof(s_dm.music_artist), "%s", (artist && artist[0]) ? artist : "--");
+    s_dm.music_playing = playing;
+    s_dm.music_valid = true;
+    dm_unlock();
+}
+
+bool dm_get_music(char *title, size_t tlen, char *artist, size_t alen, bool *playing) {
+    dm_lock();
+    bool ok = s_dm.music_valid;
+    if (title && tlen > 0) snprintf(title, tlen, "%s", ok ? s_dm.music_title : "Nothing playing");
+    if (artist && alen > 0) snprintf(artist, alen, "%s", ok ? s_dm.music_artist : "No device");
+    if (playing) *playing = ok ? s_dm.music_playing : false;
     dm_unlock();
     return ok;
 }

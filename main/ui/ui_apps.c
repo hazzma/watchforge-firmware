@@ -5,6 +5,8 @@
 #include "data_model.h"
 #include "app_clock.h"
 #include "app_util.h"
+#include "app_memo.h"
+#include "max30103.h"
 #include "pwr_manager.h"
 #include "ble_manager.h"
 #include "wifi_manager.h"
@@ -82,45 +84,61 @@ static void build_app_notif_empty(lv_obj_t *scr) {
 }
 
 static void build_app_activity_main(lv_obj_t *scr) {
+    uint32_t steps = dm_get_steps();
+    uint32_t goal = dm_get_steps_goal();
+    uint32_t pct = (goal > 0) ? ((steps * 100U) / goal) : 0;
+    if (pct > 100U) pct = 100U;
+    float dist_km = (float)steps * 0.00072f;
+    uint32_t kcal = (steps * 4U) / 100U;
+
+    char bsteps[16], bdist[16], bcal[16], bpct[8];
+    snprintf(bsteps, sizeof(bsteps), "%lu", (unsigned long)steps);
+    snprintf(bdist, sizeof(bdist), "%.1f KM", dist_km);
+    snprintf(bcal, sizeof(bcal), "%lu KCAL", (unsigned long)kcal);
+    snprintf(bpct, sizeof(bpct), "%lu%%", (unsigned long)pct);
+
+    lv_coord_t bar_h = (lv_coord_t)(4 + (pct * 68) / 100);
+    lv_coord_t bar_y = 414 - bar_h;
+
     lv_obj_t *activity_main_ac_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Activity", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)activity_main_ac_title_0;
-    lv_obj_t *activity_main_ac_arc_1 = ui_mk_arc(scr, 16, 60, 190, 190, 75, 14, 0x2C2C30, 0xFF4F00);
+    lv_obj_t *activity_main_ac_arc_1 = ui_mk_arc(scr, 16, 60, 190, 190, (int32_t)pct, 14, 0x2C2C30, 0xFF4F00);
     (void)activity_main_ac_arc_1;
-    lv_obj_t *activity_main_ac_val_2 = ui_mk_label(scr, 26, 134, 170, 60, "12480", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *activity_main_ac_val_2 = ui_mk_label(scr, 26, 134, 170, 60, bsteps, &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)activity_main_ac_val_2;
     lv_obj_t *activity_main_ac_d_r_3 = ui_mk_rect(scr, 216, 60, 178, 70, 0x141416, 14, false);
     (void)activity_main_ac_d_r_3;
     lv_obj_t *activity_main_ac_d_c_4 = ui_mk_label(scr, 232, 66, 152, 26, "DISTANCE", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)activity_main_ac_d_c_4;
-    lv_obj_t *activity_main_ac_d_v_5 = ui_mk_label(scr, 232, 92, 152, 38, "3.2 KM", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *activity_main_ac_d_v_5 = ui_mk_label(scr, 232, 92, 152, 38, bdist, &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)activity_main_ac_d_v_5;
     lv_obj_t *activity_main_ac_c_r_6 = ui_mk_rect(scr, 216, 140, 178, 70, 0x141416, 14, false);
     (void)activity_main_ac_c_r_6;
     lv_obj_t *activity_main_ac_c_c_7 = ui_mk_label(scr, 232, 146, 152, 26, "CALORIES", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)activity_main_ac_c_c_7;
-    lv_obj_t *activity_main_ac_c_v_8 = ui_mk_label(scr, 232, 172, 152, 38, "320 KCAL", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *activity_main_ac_c_v_8 = ui_mk_label(scr, 232, 172, 152, 38, bcal, &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)activity_main_ac_c_v_8;
     lv_obj_t *activity_main_ac_t_r_9 = ui_mk_rect(scr, 216, 220, 178, 70, 0x141416, 14, false);
     (void)activity_main_ac_t_r_9;
     lv_obj_t *activity_main_ac_t_c_10 = ui_mk_label(scr, 232, 226, 152, 26, "TARGET", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)activity_main_ac_t_c_10;
-    lv_obj_t *activity_main_ac_t_v_11 = ui_mk_label(scr, 232, 252, 152, 38, "75%", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *activity_main_ac_t_v_11 = ui_mk_label(scr, 232, 252, 152, 38, bpct, &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)activity_main_ac_t_v_11;
-    lv_obj_t *activity_main_ac_cap7_12 = ui_mk_label(scr, 16, 296, 378, 26, "LAST 7 DAYS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *activity_main_ac_cap7_12 = ui_mk_label(scr, 16, 296, 378, 26, "TODAY PROGRESS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)activity_main_ac_cap7_12;
-    lv_obj_t *activity_main_ac_bar0_13 = ui_mk_rect(scr, 56, 380, 34, 34, 0x4D1800, 6, false);
+    lv_obj_t *activity_main_ac_bar0_13 = ui_mk_rect(scr, 56, 410, 34, 4, 0x4D1800, 6, false);
     (void)activity_main_ac_bar0_13;
-    lv_obj_t *activity_main_ac_bar1_14 = ui_mk_rect(scr, 100, 362, 34, 52, 0x4D1800, 6, false);
+    lv_obj_t *activity_main_ac_bar1_14 = ui_mk_rect(scr, 100, 410, 34, 4, 0x4D1800, 6, false);
     (void)activity_main_ac_bar1_14;
-    lv_obj_t *activity_main_ac_bar2_15 = ui_mk_rect(scr, 144, 374, 34, 40, 0x4D1800, 6, false);
+    lv_obj_t *activity_main_ac_bar2_15 = ui_mk_rect(scr, 144, 410, 34, 4, 0x4D1800, 6, false);
     (void)activity_main_ac_bar2_15;
-    lv_obj_t *activity_main_ac_bar3_16 = ui_mk_rect(scr, 188, 350, 34, 64, 0x4D1800, 6, false);
+    lv_obj_t *activity_main_ac_bar3_16 = ui_mk_rect(scr, 188, 410, 34, 4, 0x4D1800, 6, false);
     (void)activity_main_ac_bar3_16;
-    lv_obj_t *activity_main_ac_bar4_17 = ui_mk_rect(scr, 232, 368, 34, 46, 0x4D1800, 6, false);
+    lv_obj_t *activity_main_ac_bar4_17 = ui_mk_rect(scr, 232, 410, 34, 4, 0x4D1800, 6, false);
     (void)activity_main_ac_bar4_17;
-    lv_obj_t *activity_main_ac_bar5_18 = ui_mk_rect(scr, 276, 356, 34, 58, 0x4D1800, 6, false);
+    lv_obj_t *activity_main_ac_bar5_18 = ui_mk_rect(scr, 276, 410, 34, 4, 0x4D1800, 6, false);
     (void)activity_main_ac_bar5_18;
-    lv_obj_t *activity_main_ac_bar6_19 = ui_mk_rect(scr, 320, 342, 34, 72, 0xFF4F00, 6, false);
+    lv_obj_t *activity_main_ac_bar6_19 = ui_mk_rect(scr, 320, bar_y, 34, bar_h, 0xFF4F00, 6, false);
     (void)activity_main_ac_bar6_19;
     lv_obj_t *activity_main_ac_day0_20 = ui_mk_label(scr, 56, 420, 34, 26, "M", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)activity_main_ac_day0_20;
@@ -149,54 +167,82 @@ static void build_app_activity_empty(lv_obj_t *scr) {
     (void)activity_empty_ace_s_3;
 }
 
+static lv_timer_t *s_hlt_meas_t = NULL;
+static lv_obj_t *s_hm_bar = NULL;
+static lv_obj_t *s_hm_sec = NULL;
+static bool s_hm_is_spo2 = false;
+
+static void hlt_meas_tick_cb(lv_timer_t *t) {
+    (void)t;
+    uint8_t pct = 0, rem = 0, spo2 = 0;
+    uint16_t bpm = 0;
+    max30103_meas_state_t st = max30103_meas_tick(&pct, &rem, &bpm, &spo2);
+    if (s_hm_bar) lv_bar_set_value(s_hm_bar, pct, LV_ANIM_OFF);
+    if (s_hm_sec) {
+        char b[8];
+        snprintf(b, sizeof(b), "%02u", (unsigned)rem);
+        lv_label_set_text(s_hm_sec, b);
+    }
+    if (st == MAX30103_MEAS_DONE) {
+        if (s_hm_is_spo2 && spo2 > 0) dm_set_spo2_pct(spo2);
+        if (!s_hm_is_spo2 && bpm > 0) dm_set_hr_bpm(bpm);
+        ble_manager_send_telemetry(dm_get_hr_bpm(), dm_get_spo2_pct(), dm_get_steps(), dm_get_soc_pct());
+        ui_core_refresh_live();
+        ui_apps_open(s_hm_is_spo2 ? "health_spo2_result" : "health_hr_result");
+    } else if (st == MAX30103_MEAS_NO_FINGER || st == MAX30103_MEAS_NO_SENSOR) {
+        ui_apps_open(s_hm_is_spo2 ? "health_spo2_error" : "health_hr_error");
+    }
+}
+
+static void hlt_meas_cancel_cb(lv_event_t *e) {
+    (void)e;
+    max30103_meas_stop();
+    ui_apps_open(s_hm_is_spo2 ? "health_spo2_idle" : "health_hr_idle");
+}
+
+static void hlt_meas_del_cb(lv_event_t *e) {
+    (void)e;
+    if (s_hlt_meas_t) { lv_timer_del(s_hlt_meas_t); s_hlt_meas_t = NULL; }
+    s_hm_bar = NULL; s_hm_sec = NULL;
+    max30103_meas_stop();
+}
+
 static void build_app_health_hr_idle(lv_obj_t *scr) {
+    uint16_t bpm = dm_get_hr_bpm();
+    char bhr[12];
+    if (bpm > 0) snprintf(bhr, sizeof(bhr), "%u", (unsigned)bpm);
+    else snprintf(bhr, sizeof(bhr), "--");
+
     lv_obj_t *health_hr_idle_h_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Health", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_idle_h_title_0;
     lv_obj_t *health_hr_idle_h_seg_s0_1 = ui_mk_btn(scr, 16, 60, 184, 80, "HR", 0xFF4F00, 0xFFFFFF, &ui_font_inter_sb_22, 14);
     (void)health_hr_idle_h_seg_s0_1;
     lv_obj_t *health_hr_idle_h_seg_s1_2 = ui_mk_btn(scr, 210, 60, 184, 80, "SPO2", 0x1E1E22, 0x8E8E93, &ui_font_inter_sb_22, 14);
-    (void)health_hr_idle_h_seg_s1_2;
+    lv_obj_add_event_cb(health_hr_idle_h_seg_s1_2, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_spo2_idle");
     lv_obj_t *health_hr_idle_hi_card_3 = ui_mk_rect(scr, 16, 150, 378, 130, 0x141416, 14, false);
     (void)health_hr_idle_hi_card_3;
     lv_obj_t *health_hr_idle_hi_cap_4 = ui_mk_label(scr, 36, 166, 200, 26, "LAST READ", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_idle_hi_cap_4;
-    lv_obj_t *health_hr_idle_hi_v_5 = ui_mk_label(scr, 36, 196, 110, 60, "72", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *health_hr_idle_hi_v_5 = ui_mk_label(scr, 36, 196, 110, 60, bhr, &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_idle_hi_v_5;
     lv_obj_t *health_hr_idle_hi_u_6 = ui_mk_label(scr, 150, 214, 100, 26, "BPM", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_idle_hi_u_6;
-    lv_obj_t *health_hr_idle_hi_time_7 = ui_mk_label(scr, 250, 166, 124, 26, "14:20", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_t *health_hr_idle_hi_time_7 = ui_mk_label(scr, 250, 166, 124, 26, bpm > 0 ? "SAVED" : "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_RIGHT);
     (void)health_hr_idle_hi_time_7;
     lv_obj_t *health_hr_idle_hi_measure_8 = ui_mk_btn(scr, 16, 290, 378, 80, "MEASURE", 0xFF4F00, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)health_hr_idle_hi_measure_8;
-    lv_obj_t *health_hr_idle_hi_cap24_9 = ui_mk_label(scr, 16, 380, 378, 26, "24H TREND", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_add_event_cb(health_hr_idle_hi_measure_8, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_hr_measuring");
+    lv_obj_t *health_hr_idle_hi_cap24_9 = ui_mk_label(scr, 16, 380, 378, 26, "OPTICAL PPG (ESTIMATE)", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_idle_hi_cap24_9;
-    lv_obj_t *health_hr_idle_hi_bar0_10 = ui_mk_rect(scr, 16, 452, 18, 18, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar0_10;
-    lv_obj_t *health_hr_idle_hi_bar1_11 = ui_mk_rect(scr, 46, 444, 18, 26, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar1_11;
-    lv_obj_t *health_hr_idle_hi_bar2_12 = ui_mk_rect(scr, 76, 456, 18, 14, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar2_12;
-    lv_obj_t *health_hr_idle_hi_bar3_13 = ui_mk_rect(scr, 106, 438, 18, 32, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar3_13;
-    lv_obj_t *health_hr_idle_hi_bar4_14 = ui_mk_rect(scr, 136, 448, 18, 22, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar4_14;
-    lv_obj_t *health_hr_idle_hi_bar5_15 = ui_mk_rect(scr, 166, 430, 18, 40, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar5_15;
-    lv_obj_t *health_hr_idle_hi_bar6_16 = ui_mk_rect(scr, 196, 442, 18, 28, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar6_16;
-    lv_obj_t *health_hr_idle_hi_bar7_17 = ui_mk_rect(scr, 226, 436, 18, 34, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar7_17;
-    lv_obj_t *health_hr_idle_hi_bar8_18 = ui_mk_rect(scr, 256, 454, 18, 16, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar8_18;
-    lv_obj_t *health_hr_idle_hi_bar9_19 = ui_mk_rect(scr, 286, 426, 18, 44, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar9_19;
-    lv_obj_t *health_hr_idle_hi_bar10_20 = ui_mk_rect(scr, 316, 440, 18, 30, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar10_20;
-    lv_obj_t *health_hr_idle_hi_bar11_21 = ui_mk_rect(scr, 346, 432, 18, 38, 0x4D1800, 4, false);
-    (void)health_hr_idle_hi_bar11_21;
+    for (int i = 0; i < 12; i++) {
+        ui_mk_rect(scr, 16 + i * 30, 462, 18, 8, 0x4D1800, 4, false);
+    }
 }
 
 static void build_app_health_hr_measuring(lv_obj_t *scr) {
+    s_hm_is_spo2 = false;
+    lv_obj_add_event_cb(scr, hlt_meas_del_cb, LV_EVENT_DELETE, NULL);
+    max30103_meas_start(false);
+
     lv_obj_t *health_hr_measuring_h_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Health", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_measuring_h_title_0;
     lv_obj_t *health_hr_measuring_hm_seg_s0_1 = ui_mk_btn(scr, 16, 60, 184, 80, "HR", 0xFF4F00, 0xFFFFFF, &ui_font_inter_sb_22, 14);
@@ -207,102 +253,96 @@ static void build_app_health_hr_measuring(lv_obj_t *scr) {
     (void)health_hr_measuring_hm_icon_3;
     lv_obj_t *health_hr_measuring_hm_t_4 = ui_mk_label(scr, 16, 220, 378, 38, "KEEP STILL", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)health_hr_measuring_hm_t_4;
-    lv_obj_t *health_hr_measuring_hm_bar_5 = ui_mk_bar(scr, 66, 280, 278, 16, 45, 0x141416, 0xFF4F00, 8);
-    (void)health_hr_measuring_hm_bar_5;
+    s_hm_bar = ui_mk_bar(scr, 66, 280, 278, 16, 0, 0x141416, 0xFF4F00, 8);
     lv_obj_t *health_hr_measuring_hm_v_s0_6 = ui_mk_label(scr, 138, 298, 36, 60, "0", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_measuring_hm_v_s0_6;
     lv_obj_t *health_hr_measuring_hm_v_c0a_7 = ui_mk_rect(scr, 184, 318, 8, 8, 0xFFFFFF, 2, false);
     (void)health_hr_measuring_hm_v_c0a_7;
     lv_obj_t *health_hr_measuring_hm_v_c0b_8 = ui_mk_rect(scr, 184, 334, 8, 8, 0xFFFFFF, 2, false);
     (void)health_hr_measuring_hm_v_c0b_8;
-    lv_obj_t *health_hr_measuring_hm_v_s1_9 = ui_mk_label(scr, 205, 298, 69, 60, "18", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
-    (void)health_hr_measuring_hm_v_s1_9;
+    s_hm_sec = ui_mk_label(scr, 205, 298, 69, 60, "12", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     lv_obj_t *health_hr_measuring_hm_cancel_10 = ui_mk_btn(scr, 16, 380, 378, 80, "CANCEL", 0x1E1E22, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)health_hr_measuring_hm_cancel_10;
+    lv_obj_add_event_cb(health_hr_measuring_hm_cancel_10, hlt_meas_cancel_cb, LV_EVENT_CLICKED, NULL);
+    if (!s_hlt_meas_t) s_hlt_meas_t = lv_timer_create(hlt_meas_tick_cb, 100, NULL);
 }
 
 static void build_app_health_hr_result(lv_obj_t *scr) {
+    uint16_t bpm = dm_get_hr_bpm();
+    char bhr[12];
+    if (bpm > 0) snprintf(bhr, sizeof(bhr), "%u", (unsigned)bpm);
+    else snprintf(bhr, sizeof(bhr), "--");
+    const char *zone = (bpm == 0) ? "--" : (bpm < 60) ? "RESTING" : (bpm < 100) ? "NORMAL" : (bpm < 140) ? "CARDIO" : "PEAK";
+
     lv_obj_t *health_hr_result_h_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Health", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_result_h_title_0;
     lv_obj_t *health_hr_result_hr_seg_s0_1 = ui_mk_btn(scr, 16, 60, 184, 80, "HR", 0xFF4F00, 0xFFFFFF, &ui_font_inter_sb_22, 14);
     (void)health_hr_result_hr_seg_s0_1;
     lv_obj_t *health_hr_result_hr_seg_s1_2 = ui_mk_btn(scr, 210, 60, 184, 80, "SPO2", 0x1E1E22, 0x8E8E93, &ui_font_inter_sb_22, 14);
-    (void)health_hr_result_hr_seg_s1_2;
-    lv_obj_t *health_hr_result_hr_v_3 = ui_mk_label(scr, 16, 160, 378, 62, "72", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_add_event_cb(health_hr_result_hr_seg_s1_2, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_spo2_idle");
+    lv_obj_t *health_hr_result_hr_v_3 = ui_mk_label(scr, 16, 160, 378, 62, bhr, &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)health_hr_result_hr_v_3;
     lv_obj_t *health_hr_result_hr_u_4 = ui_mk_label(scr, 16, 226, 378, 26, "BPM", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)health_hr_result_hr_u_4;
     lv_obj_t *health_hr_result_hr_zc_5 = ui_mk_label(scr, 16, 262, 378, 26, "ZONE", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_result_hr_zc_5;
-    lv_obj_t *health_hr_result_hr_zone_6 = ui_mk_label(scr, 16, 292, 378, 30, "CARDIO", &ui_font_inter_sb_32, 0x30D158, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *health_hr_result_hr_zone_6 = ui_mk_label(scr, 16, 292, 378, 30, zone, &ui_font_inter_sb_32, 0x30D158, LV_TEXT_ALIGN_CENTER);
     (void)health_hr_result_hr_zone_6;
     lv_obj_t *health_hr_result_hr_again_7 = ui_mk_btn(scr, 16, 380, 378, 80, "MEASURE AGAIN", 0xFF4F00, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)health_hr_result_hr_again_7;
+    lv_obj_add_event_cb(health_hr_result_hr_again_7, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_hr_measuring");
 }
 
 static void build_app_health_hr_error(lv_obj_t *scr) {
+    bool present = max30103_is_present();
     lv_obj_t *health_hr_error_h_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Health", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_hr_error_h_title_0;
     lv_obj_t *health_hr_error_he_seg_s0_1 = ui_mk_btn(scr, 16, 60, 184, 80, "HR", 0xFF4F00, 0xFFFFFF, &ui_font_inter_sb_22, 14);
     (void)health_hr_error_he_seg_s0_1;
     lv_obj_t *health_hr_error_he_seg_s1_2 = ui_mk_btn(scr, 210, 60, 184, 80, "SPO2", 0x1E1E22, 0x8E8E93, &ui_font_inter_sb_22, 14);
-    (void)health_hr_error_he_seg_s1_2;
+    lv_obj_add_event_cb(health_hr_error_he_seg_s1_2, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_spo2_idle");
     lv_obj_t *health_hr_error_he_icon_3 = ui_mk_img(scr, 181, 160, &ui_ic_heart, 0xFF453A, true);
     (void)health_hr_error_he_icon_3;
-    lv_obj_t *health_hr_error_he_t_4 = ui_mk_label(scr, 16, 220, 378, 38, "WEAR SNUGLY", &ui_font_inter_sb_32, 0xFF453A, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *health_hr_error_he_t_4 = ui_mk_label(scr, 16, 220, 378, 38, present ? "WEAR SNUGLY" : "NO SENSOR", &ui_font_inter_sb_32, 0xFF453A, LV_TEXT_ALIGN_CENTER);
     (void)health_hr_error_he_t_4;
-    lv_obj_t *health_hr_error_he_s_5 = ui_mk_label(scr, 16, 266, 378, 26, "Adjust strap", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *health_hr_error_he_s_5 = ui_mk_label(scr, 16, 266, 378, 26, present ? "Adjust strap" : "MAX30103 offline", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)health_hr_error_he_s_5;
     lv_obj_t *health_hr_error_he_retry_6 = ui_mk_btn(scr, 16, 380, 378, 80, "RETRY", 0xFF4F00, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)health_hr_error_he_retry_6;
+    lv_obj_add_event_cb(health_hr_error_he_retry_6, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_hr_measuring");
 }
 
 static void build_app_health_spo2_idle(lv_obj_t *scr) {
+    uint8_t sp = dm_get_spo2_pct();
+    char bsp[12];
+    if (sp > 0) snprintf(bsp, sizeof(bsp), "%u%%", (unsigned)sp);
+    else snprintf(bsp, sizeof(bsp), "--");
+
     lv_obj_t *health_spo2_idle_h_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Health", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_spo2_idle_h_title_0;
     lv_obj_t *health_spo2_idle_si_seg_s0_1 = ui_mk_btn(scr, 16, 60, 184, 80, "HR", 0x1E1E22, 0x8E8E93, &ui_font_inter_sb_22, 14);
-    (void)health_spo2_idle_si_seg_s0_1;
+    lv_obj_add_event_cb(health_spo2_idle_si_seg_s0_1, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_hr_idle");
     lv_obj_t *health_spo2_idle_si_seg_s1_2 = ui_mk_btn(scr, 210, 60, 184, 80, "SPO2", 0xFF4F00, 0xFFFFFF, &ui_font_inter_sb_22, 14);
     (void)health_spo2_idle_si_seg_s1_2;
     lv_obj_t *health_spo2_idle_si_card_3 = ui_mk_rect(scr, 16, 150, 378, 130, 0x141416, 14, false);
     (void)health_spo2_idle_si_card_3;
     lv_obj_t *health_spo2_idle_si_cap_4 = ui_mk_label(scr, 36, 166, 200, 26, "LAST READ", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)health_spo2_idle_si_cap_4;
-    lv_obj_t *health_spo2_idle_si_v_5 = ui_mk_label(scr, 36, 196, 140, 60, "97%", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *health_spo2_idle_si_v_5 = ui_mk_label(scr, 36, 196, 140, 60, bsp, &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_spo2_idle_si_v_5;
-    lv_obj_t *health_spo2_idle_si_time_6 = ui_mk_label(scr, 250, 166, 124, 26, "14:20", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_t *health_spo2_idle_si_time_6 = ui_mk_label(scr, 250, 166, 124, 26, sp > 0 ? "SAVED" : "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_RIGHT);
     (void)health_spo2_idle_si_time_6;
     lv_obj_t *health_spo2_idle_si_measure_7 = ui_mk_btn(scr, 16, 290, 378, 80, "MEASURE", 0xFF4F00, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)health_spo2_idle_si_measure_7;
-    lv_obj_t *health_spo2_idle_si_cap24_8 = ui_mk_label(scr, 16, 380, 378, 26, "24H TREND", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_add_event_cb(health_spo2_idle_si_measure_7, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_spo2_measuring");
+    lv_obj_t *health_spo2_idle_si_cap24_8 = ui_mk_label(scr, 16, 380, 378, 26, "OPTICAL PPG (ESTIMATE)", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)health_spo2_idle_si_cap24_8;
-    lv_obj_t *health_spo2_idle_si_bar0_9 = ui_mk_rect(scr, 16, 450, 18, 20, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar0_9;
-    lv_obj_t *health_spo2_idle_si_bar1_10 = ui_mk_rect(scr, 46, 440, 18, 30, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar1_10;
-    lv_obj_t *health_spo2_idle_si_bar2_11 = ui_mk_rect(scr, 76, 446, 18, 24, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar2_11;
-    lv_obj_t *health_spo2_idle_si_bar3_12 = ui_mk_rect(scr, 106, 434, 18, 36, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar3_12;
-    lv_obj_t *health_spo2_idle_si_bar4_13 = ui_mk_rect(scr, 136, 442, 18, 28, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar4_13;
-    lv_obj_t *health_spo2_idle_si_bar5_14 = ui_mk_rect(scr, 166, 430, 18, 40, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar5_14;
-    lv_obj_t *health_spo2_idle_si_bar6_15 = ui_mk_rect(scr, 196, 438, 18, 32, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar6_15;
-    lv_obj_t *health_spo2_idle_si_bar7_16 = ui_mk_rect(scr, 226, 432, 18, 38, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar7_16;
-    lv_obj_t *health_spo2_idle_si_bar8_17 = ui_mk_rect(scr, 256, 448, 18, 22, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar8_17;
-    lv_obj_t *health_spo2_idle_si_bar9_18 = ui_mk_rect(scr, 286, 428, 18, 42, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar9_18;
-    lv_obj_t *health_spo2_idle_si_bar10_19 = ui_mk_rect(scr, 316, 440, 18, 30, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar10_19;
-    lv_obj_t *health_spo2_idle_si_bar11_20 = ui_mk_rect(scr, 346, 436, 18, 34, 0x4D1800, 4, false);
-    (void)health_spo2_idle_si_bar11_20;
+    for (int i = 0; i < 12; i++) {
+        ui_mk_rect(scr, 16 + i * 30, 462, 18, 8, 0x4D1800, 4, false);
+    }
 }
 
 static void build_app_health_spo2_measuring(lv_obj_t *scr) {
+    s_hm_is_spo2 = true;
+    lv_obj_add_event_cb(scr, hlt_meas_del_cb, LV_EVENT_DELETE, NULL);
+    max30103_meas_start(true);
+
     lv_obj_t *health_spo2_measuring_h_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Health", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_spo2_measuring_h_title_0;
     lv_obj_t *health_spo2_measuring_sm_seg_s0_1 = ui_mk_btn(scr, 16, 60, 184, 80, "HR", 0x1E1E22, 0x8E8E93, &ui_font_inter_sb_22, 14);
@@ -313,50 +353,55 @@ static void build_app_health_spo2_measuring(lv_obj_t *scr) {
     (void)health_spo2_measuring_sm_icon_3;
     lv_obj_t *health_spo2_measuring_sm_t_4 = ui_mk_label(scr, 16, 220, 378, 38, "KEEP STILL", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)health_spo2_measuring_sm_t_4;
-    lv_obj_t *health_spo2_measuring_sm_bar_5 = ui_mk_bar(scr, 66, 280, 278, 16, 30, 0x141416, 0xFF4F00, 8);
-    (void)health_spo2_measuring_sm_bar_5;
+    s_hm_bar = ui_mk_bar(scr, 66, 280, 278, 16, 0, 0x141416, 0xFF4F00, 8);
     lv_obj_t *health_spo2_measuring_sm_v_s0_6 = ui_mk_label(scr, 138, 298, 36, 60, "0", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_spo2_measuring_sm_v_s0_6;
     lv_obj_t *health_spo2_measuring_sm_v_c0a_7 = ui_mk_rect(scr, 184, 318, 8, 8, 0xFFFFFF, 2, false);
     (void)health_spo2_measuring_sm_v_c0a_7;
     lv_obj_t *health_spo2_measuring_sm_v_c0b_8 = ui_mk_rect(scr, 184, 334, 8, 8, 0xFFFFFF, 2, false);
     (void)health_spo2_measuring_sm_v_c0b_8;
-    lv_obj_t *health_spo2_measuring_sm_v_s1_9 = ui_mk_label(scr, 205, 298, 69, 60, "30", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
-    (void)health_spo2_measuring_sm_v_s1_9;
+    s_hm_sec = ui_mk_label(scr, 205, 298, 69, 60, "12", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     lv_obj_t *health_spo2_measuring_sm_cancel_10 = ui_mk_btn(scr, 16, 380, 378, 80, "CANCEL", 0x1E1E22, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)health_spo2_measuring_sm_cancel_10;
+    lv_obj_add_event_cb(health_spo2_measuring_sm_cancel_10, hlt_meas_cancel_cb, LV_EVENT_CLICKED, NULL);
+    if (!s_hlt_meas_t) s_hlt_meas_t = lv_timer_create(hlt_meas_tick_cb, 100, NULL);
 }
 
 static void build_app_health_spo2_result(lv_obj_t *scr) {
+    uint8_t sp = dm_get_spo2_pct();
+    char bsp[12];
+    if (sp > 0) snprintf(bsp, sizeof(bsp), "%u%%", (unsigned)sp);
+    else snprintf(bsp, sizeof(bsp), "--");
+
     lv_obj_t *health_spo2_result_h_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Health", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_spo2_result_h_title_0;
     lv_obj_t *health_spo2_result_sr_seg_s0_1 = ui_mk_btn(scr, 16, 60, 184, 80, "HR", 0x1E1E22, 0x8E8E93, &ui_font_inter_sb_22, 14);
-    (void)health_spo2_result_sr_seg_s0_1;
+    lv_obj_add_event_cb(health_spo2_result_sr_seg_s0_1, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_hr_idle");
     lv_obj_t *health_spo2_result_sr_seg_s1_2 = ui_mk_btn(scr, 210, 60, 184, 80, "SPO2", 0xFF4F00, 0xFFFFFF, &ui_font_inter_sb_22, 14);
     (void)health_spo2_result_sr_seg_s1_2;
-    lv_obj_t *health_spo2_result_sr_v_3 = ui_mk_label(scr, 16, 160, 378, 62, "97%", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *health_spo2_result_sr_v_3 = ui_mk_label(scr, 16, 160, 378, 62, bsp, &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)health_spo2_result_sr_v_3;
     lv_obj_t *health_spo2_result_sr_note_4 = ui_mk_label(scr, 16, 230, 378, 26, "ESTIMATE ONLY", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)health_spo2_result_sr_note_4;
     lv_obj_t *health_spo2_result_sr_again_5 = ui_mk_btn(scr, 16, 380, 378, 80, "MEASURE AGAIN", 0xFF4F00, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)health_spo2_result_sr_again_5;
+    lv_obj_add_event_cb(health_spo2_result_sr_again_5, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_spo2_measuring");
 }
 
 static void build_app_health_spo2_error(lv_obj_t *scr) {
+    bool present = max30103_is_present();
     lv_obj_t *health_spo2_error_h_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Health", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)health_spo2_error_h_title_0;
     lv_obj_t *health_spo2_error_se_seg_s0_1 = ui_mk_btn(scr, 16, 60, 184, 80, "HR", 0x1E1E22, 0x8E8E93, &ui_font_inter_sb_22, 14);
-    (void)health_spo2_error_se_seg_s0_1;
+    lv_obj_add_event_cb(health_spo2_error_se_seg_s0_1, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_hr_idle");
     lv_obj_t *health_spo2_error_se_seg_s1_2 = ui_mk_btn(scr, 210, 60, 184, 80, "SPO2", 0xFF4F00, 0xFFFFFF, &ui_font_inter_sb_22, 14);
     (void)health_spo2_error_se_seg_s1_2;
     lv_obj_t *health_spo2_error_se_icon_3 = ui_mk_img(scr, 181, 160, &ui_ic_heart, 0xFF453A, true);
     (void)health_spo2_error_se_icon_3;
-    lv_obj_t *health_spo2_error_se_t_4 = ui_mk_label(scr, 16, 220, 378, 38, "WEAR SNUGLY", &ui_font_inter_sb_32, 0xFF453A, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *health_spo2_error_se_t_4 = ui_mk_label(scr, 16, 220, 378, 38, present ? "WEAR SNUGLY" : "NO SENSOR", &ui_font_inter_sb_32, 0xFF453A, LV_TEXT_ALIGN_CENTER);
     (void)health_spo2_error_se_t_4;
-    lv_obj_t *health_spo2_error_se_s_5 = ui_mk_label(scr, 16, 266, 378, 26, "Adjust strap", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *health_spo2_error_se_s_5 = ui_mk_label(scr, 16, 266, 378, 26, present ? "Adjust strap" : "MAX30103 offline", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)health_spo2_error_se_s_5;
     lv_obj_t *health_spo2_error_se_retry_6 = ui_mk_btn(scr, 16, 380, 378, 80, "RETRY", 0xFF4F00, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)health_spo2_error_se_retry_6;
+    lv_obj_add_event_cb(health_spo2_error_se_retry_6, nav_app_cb, LV_EVENT_CLICKED, (void *)"health_spo2_measuring");
 }
 
 static uint8_t s_edit_alarm_idx = 0;
@@ -865,144 +910,243 @@ static void build_app_calc_tools(lv_obj_t *scr) {
     ct_refresh();
 }
 
+static void memo_fab_cb(lv_event_t *e) {
+    (void)e;
+    app_memo_rec_start();
+    ui_apps_open("memo_recording");
+}
+
+static void memo_row_cb(lv_event_t *e) {
+    uint8_t idx = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    if (idx < app_memo_count()) {
+        app_memo_select(idx);
+        ui_apps_open("memo_play");
+    }
+}
+
 static void build_app_memo_idle(lv_obj_t *scr) {
+    uint8_t cnt = app_memo_count();
+    char t0[24], t1[24], t2[24], d0[12], d1[12], d2[12];
+    uint16_t s0 = 0, s1 = 0, s2 = 0;
+    bool v0 = app_memo_get(0, t0, sizeof(t0), &s0);
+    bool v1 = app_memo_get(1, t1, sizeof(t1), &s1);
+    bool v2 = app_memo_get(2, t2, sizeof(t2), &s2);
+    if (v0) snprintf(d0, sizeof(d0), "%u:%02u", (unsigned)(s0 / 60), (unsigned)(s0 % 60));
+    else snprintf(d0, sizeof(d0), "--");
+    if (v1) snprintf(d1, sizeof(d1), "%u:%02u", (unsigned)(s1 / 60), (unsigned)(s1 % 60));
+    else snprintf(d1, sizeof(d1), "--");
+    if (v2) snprintf(d2, sizeof(d2), "%u:%02u", (unsigned)(s2 / 60), (unsigned)(s2 % 60));
+    else snprintf(d2, sizeof(d2), "--");
+
     lv_obj_t *memo_idle_vm_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Voice Memo", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)memo_idle_vm_title_0;
-    lv_obj_t *memo_idle_vm_fab_1 = ui_mk_rect(scr, 157, 70, 96, 96, 0xFF4F00, 14, false);
-    (void)memo_idle_vm_fab_1;
+    lv_obj_t *memo_idle_vm_fab_1 = ui_mk_rect(scr, 157, 70, 96, 96, 0xFF4F00, 14, true);
+    lv_obj_add_event_cb(memo_idle_vm_fab_1, memo_fab_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *memo_idle_vm_fab_i_2 = ui_mk_img(scr, 181, 94, &ui_ic_mic, 0xFFFFFF, true);
     (void)memo_idle_vm_fab_i_2;
-    lv_obj_t *memo_idle_vm_cap_3 = ui_mk_label(scr, 16, 182, 378, 26, "RECORDINGS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_idle_vm_cap_3 = ui_mk_label(scr, 16, 182, 378, 26, cnt > 0 ? "RECORDINGS" : "NO RECORDINGS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)memo_idle_vm_cap_3;
-    lv_obj_t *memo_idle_vm_r0_4 = ui_mk_rect(scr, 16, 214, 378, 80, 0x141416, 14, false);
-    (void)memo_idle_vm_r0_4;
+    lv_obj_t *memo_idle_vm_r0_4 = ui_mk_rect(scr, 16, 214, 378, 80, 0x141416, 14, v0);
+    if (v0) lv_obj_add_event_cb(memo_idle_vm_r0_4, memo_row_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)0);
     lv_obj_t *memo_idle_vm_r0_i_5 = ui_mk_img(scr, 28, 230, &ui_ic_mic, 0x8E8E93, true);
     (void)memo_idle_vm_r0_i_5;
-    lv_obj_t *memo_idle_vm_r0_n_6 = ui_mk_label(scr, 88, 226, 220, 34, "Morning note", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_idle_vm_r0_n_6 = ui_mk_label(scr, 88, 226, 220, 34, v0 ? t0 : "--", &ui_font_inter_med_28, v0 ? 0xFFFFFF : 0x525258, LV_TEXT_ALIGN_LEFT);
     (void)memo_idle_vm_r0_n_6;
-    lv_obj_t *memo_idle_vm_r0_d_7 = ui_mk_label(scr, 88, 260, 120, 26, "0:42", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_idle_vm_r0_d_7 = ui_mk_label(scr, 88, 260, 120, 26, d0, &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)memo_idle_vm_r0_d_7;
-    lv_obj_t *memo_idle_vm_r1_8 = ui_mk_rect(scr, 16, 304, 378, 80, 0x141416, 14, false);
-    (void)memo_idle_vm_r1_8;
+    lv_obj_t *memo_idle_vm_r1_8 = ui_mk_rect(scr, 16, 304, 378, 80, 0x141416, 14, v1);
+    if (v1) lv_obj_add_event_cb(memo_idle_vm_r1_8, memo_row_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)1);
     lv_obj_t *memo_idle_vm_r1_i_9 = ui_mk_img(scr, 28, 320, &ui_ic_mic, 0x8E8E93, true);
     (void)memo_idle_vm_r1_i_9;
-    lv_obj_t *memo_idle_vm_r1_n_10 = ui_mk_label(scr, 88, 316, 220, 34, "Meeting A101", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_idle_vm_r1_n_10 = ui_mk_label(scr, 88, 316, 220, 34, v1 ? t1 : "--", &ui_font_inter_med_28, v1 ? 0xFFFFFF : 0x525258, LV_TEXT_ALIGN_LEFT);
     (void)memo_idle_vm_r1_n_10;
-    lv_obj_t *memo_idle_vm_r1_d_11 = ui_mk_label(scr, 88, 350, 120, 26, "3:18", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_idle_vm_r1_d_11 = ui_mk_label(scr, 88, 350, 120, 26, d1, &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)memo_idle_vm_r1_d_11;
-    lv_obj_t *memo_idle_vm_r2_12 = ui_mk_rect(scr, 16, 394, 378, 80, 0x141416, 14, false);
-    (void)memo_idle_vm_r2_12;
+    lv_obj_t *memo_idle_vm_r2_12 = ui_mk_rect(scr, 16, 394, 378, 80, 0x141416, 14, v2);
+    if (v2) lv_obj_add_event_cb(memo_idle_vm_r2_12, memo_row_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)2);
     lv_obj_t *memo_idle_vm_r2_i_13 = ui_mk_img(scr, 28, 410, &ui_ic_mic, 0x8E8E93, true);
     (void)memo_idle_vm_r2_i_13;
-    lv_obj_t *memo_idle_vm_r2_n_14 = ui_mk_label(scr, 88, 406, 220, 34, "Grocery list", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_idle_vm_r2_n_14 = ui_mk_label(scr, 88, 406, 220, 34, v2 ? t2 : "--", &ui_font_inter_med_28, v2 ? 0xFFFFFF : 0x525258, LV_TEXT_ALIGN_LEFT);
     (void)memo_idle_vm_r2_n_14;
-    lv_obj_t *memo_idle_vm_r2_d_15 = ui_mk_label(scr, 88, 440, 120, 26, "0:15", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_idle_vm_r2_d_15 = ui_mk_label(scr, 88, 440, 120, 26, d2, &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)memo_idle_vm_r2_d_15;
 }
 
+static lv_timer_t *s_memo_rec_t = NULL;
+static lv_obj_t *s_mr_m = NULL;
+static lv_obj_t *s_mr_s = NULL;
+
+static void memo_rec_tick_cb(lv_timer_t *t) {
+    (void)t;
+    uint16_t sec = app_memo_rec_elapsed_sec();
+    char bm[8], bs[8];
+    snprintf(bm, sizeof(bm), "%02u", (unsigned)((sec / 60) % 100));
+    snprintf(bs, sizeof(bs), "%02u", (unsigned)(sec % 60));
+    if (s_mr_m) lv_label_set_text(s_mr_m, bm);
+    if (s_mr_s) lv_label_set_text(s_mr_s, bs);
+}
+
+static void memo_rec_stop_cb(lv_event_t *e) {
+    (void)e;
+    app_memo_rec_stop();
+    ui_apps_open("memo_idle");
+}
+
+static void memo_rec_del_cb(lv_event_t *e) {
+    (void)e;
+    if (s_memo_rec_t) { lv_timer_del(s_memo_rec_t); s_memo_rec_t = NULL; }
+    s_mr_m = NULL; s_mr_s = NULL;
+}
+
 static void build_app_memo_recording(lv_obj_t *scr) {
+    lv_obj_add_event_cb(scr, memo_rec_del_cb, LV_EVENT_DELETE, NULL);
     lv_obj_t *memo_recording_vr_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Voice Memo", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)memo_recording_vr_title_0;
-    lv_obj_t *memo_recording_vr_timer_s0_1 = ui_mk_label(scr, 37, 70, 136, 116, "00", &ui_font_doto_112, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
-    (void)memo_recording_vr_timer_s0_1;
+    s_mr_m = ui_mk_label(scr, 37, 70, 136, 116, "00", &ui_font_doto_112, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     lv_obj_t *memo_recording_vr_timer_c0a_2 = ui_mk_rect(scr, 200, 108, 10, 10, 0xFFFFFF, 2, false);
     (void)memo_recording_vr_timer_c0a_2;
     lv_obj_t *memo_recording_vr_timer_c0b_3 = ui_mk_rect(scr, 200, 140, 10, 10, 0xFFFFFF, 2, false);
     (void)memo_recording_vr_timer_c0b_3;
-    lv_obj_t *memo_recording_vr_timer_s1_4 = ui_mk_label(scr, 239, 70, 136, 116, "47", &ui_font_doto_112, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
-    (void)memo_recording_vr_timer_s1_4;
+    s_mr_s = ui_mk_label(scr, 239, 70, 136, 116, "00", &ui_font_doto_112, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     lv_obj_t *memo_recording_vr_hint_5 = ui_mk_label(scr, 16, 192, 378, 26, "RECORDING", &ui_font_inter_sb_22, 0xFF453A, LV_TEXT_ALIGN_CENTER);
     (void)memo_recording_vr_hint_5;
-    lv_obj_t *memo_recording_vr_bar0_6 = ui_mk_rect(scr, 49, 286, 12, 14, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar0_6;
-    lv_obj_t *memo_recording_vr_bar1_7 = ui_mk_rect(scr, 69, 274, 12, 26, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar1_7;
-    lv_obj_t *memo_recording_vr_bar2_8 = ui_mk_rect(scr, 89, 260, 12, 40, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar2_8;
-    lv_obj_t *memo_recording_vr_bar3_9 = ui_mk_rect(scr, 109, 242, 12, 58, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar3_9;
-    lv_obj_t *memo_recording_vr_bar4_10 = ui_mk_rect(scr, 129, 266, 12, 34, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar4_10;
-    lv_obj_t *memo_recording_vr_bar5_11 = ui_mk_rect(scr, 149, 278, 12, 22, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar5_11;
-    lv_obj_t *memo_recording_vr_bar6_12 = ui_mk_rect(scr, 169, 254, 12, 46, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar6_12;
-    lv_obj_t *memo_recording_vr_bar7_13 = ui_mk_rect(scr, 189, 240, 12, 60, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar7_13;
-    lv_obj_t *memo_recording_vr_bar8_14 = ui_mk_rect(scr, 209, 270, 12, 30, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar8_14;
-    lv_obj_t *memo_recording_vr_bar9_15 = ui_mk_rect(scr, 229, 282, 12, 18, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar9_15;
-    lv_obj_t *memo_recording_vr_bar10_16 = ui_mk_rect(scr, 249, 262, 12, 38, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar10_16;
-    lv_obj_t *memo_recording_vr_bar11_17 = ui_mk_rect(scr, 269, 248, 12, 52, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar11_17;
-    lv_obj_t *memo_recording_vr_bar12_18 = ui_mk_rect(scr, 289, 274, 12, 26, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar12_18;
-    lv_obj_t *memo_recording_vr_bar13_19 = ui_mk_rect(scr, 309, 256, 12, 44, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar13_19;
-    lv_obj_t *memo_recording_vr_bar14_20 = ui_mk_rect(scr, 329, 280, 12, 20, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar14_20;
-    lv_obj_t *memo_recording_vr_bar15_21 = ui_mk_rect(scr, 349, 268, 12, 32, 0xFF4F00, 4, false);
-    (void)memo_recording_vr_bar15_21;
-    lv_obj_t *memo_recording_vr_stop_22 = ui_mk_rect(scr, 157, 340, 96, 96, 0x141416, 14, false);
-    (void)memo_recording_vr_stop_22;
+    for (int i = 0; i < 16; i++) {
+        lv_coord_t bh = (lv_coord_t)(18 + ((i * 17) % 36));
+        ui_mk_rect(scr, 49 + i * 20, 300 - bh, 12, bh, 0xFF4F00, 4, false);
+    }
+    lv_obj_t *memo_recording_vr_stop_22 = ui_mk_rect(scr, 157, 340, 96, 96, 0x141416, 14, true);
+    lv_obj_add_event_cb(memo_recording_vr_stop_22, memo_rec_stop_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *memo_recording_vr_stop_i_23 = ui_mk_img(scr, 181, 364, &ui_ic_stop, 0xFFFFFF, true);
     (void)memo_recording_vr_stop_i_23;
+    memo_rec_tick_cb(NULL);
+    if (!s_memo_rec_t) s_memo_rec_t = lv_timer_create(memo_rec_tick_cb, 500, NULL);
+}
+
+static lv_timer_t *s_mp_t = NULL;
+static lv_obj_t *s_mp_bar = NULL;
+static lv_obj_t *s_mp_t1 = NULL;
+static lv_obj_t *s_mp_play_i = NULL;
+static uint16_t s_mp_pos = 0;
+static uint16_t s_mp_dur = 0;
+static bool s_mp_playing = false;
+
+static void mp_refresh(void) {
+    char b[12];
+    snprintf(b, sizeof(b), "%u:%02u", (unsigned)(s_mp_pos / 60), (unsigned)(s_mp_pos % 60));
+    if (s_mp_t1) lv_label_set_text(s_mp_t1, b);
+    if (s_mp_bar) {
+        int32_t pct = (s_mp_dur > 0) ? (int32_t)((s_mp_pos * 100U) / s_mp_dur) : 0;
+        lv_bar_set_value(s_mp_bar, pct, LV_ANIM_OFF);
+    }
+    if (s_mp_play_i) lv_img_set_src(s_mp_play_i, s_mp_playing ? &ui_ic_pause : &ui_ic_play);
+}
+
+static void mp_tick_cb(lv_timer_t *t) {
+    (void)t;
+    if (!s_mp_playing) return;
+    if (s_mp_pos < s_mp_dur) s_mp_pos++;
+    else { s_mp_playing = false; s_mp_pos = 0; }
+    mp_refresh();
+}
+
+static void mp_play_cb(lv_event_t *e) { (void)e; s_mp_playing = !s_mp_playing; mp_refresh(); }
+
+static void mp_step_cb(lv_event_t *e) {
+    int dir = (int)(intptr_t)lv_event_get_user_data(e);
+    uint8_t cnt = app_memo_count();
+    if (cnt > 1) {
+        uint8_t cur = app_memo_get_selected();
+        cur = (uint8_t)((cur + cnt + dir) % cnt);
+        app_memo_select(cur);
+        ui_apps_open("memo_play");
+    }
+}
+
+static void mp_delete_cb(lv_event_t *e) {
+    (void)e;
+    app_memo_delete(app_memo_get_selected());
+    ui_apps_open("memo_idle");
+}
+
+static void mp_del_cb(lv_event_t *e) {
+    (void)e;
+    if (s_mp_t) { lv_timer_del(s_mp_t); s_mp_t = NULL; }
+    s_mp_bar = NULL; s_mp_t1 = NULL; s_mp_play_i = NULL; s_mp_playing = false;
 }
 
 static void build_app_memo_play(lv_obj_t *scr) {
+    char title[24] = "--", dur_s[12] = "0:00";
+    s_mp_dur = 0; s_mp_pos = 0; s_mp_playing = false;
+    app_memo_get(app_memo_get_selected(), title, sizeof(title), &s_mp_dur);
+    snprintf(dur_s, sizeof(dur_s), "%u:%02u", (unsigned)(s_mp_dur / 60), (unsigned)(s_mp_dur % 60));
+    lv_obj_add_event_cb(scr, mp_del_cb, LV_EVENT_DELETE, NULL);
+
     lv_obj_t *memo_play_vp_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Voice Memo", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)memo_play_vp_title_0;
-    lv_obj_t *memo_play_vp_name_1 = ui_mk_label(scr, 16, 66, 378, 34, "Morning note", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_play_vp_name_1 = ui_mk_label(scr, 16, 66, 378, 34, title, &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)memo_play_vp_name_1;
-    lv_obj_t *memo_play_vp_bar_2 = ui_mk_bar(scr, 36, 116, 338, 12, 30, 0x141416, 0xFF4F00, 6);
-    (void)memo_play_vp_bar_2;
-    lv_obj_t *memo_play_vp_t1_3 = ui_mk_label(scr, 36, 136, 100, 26, "0:12", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
-    (void)memo_play_vp_t1_3;
-    lv_obj_t *memo_play_vp_t2_4 = ui_mk_label(scr, 274, 136, 100, 26, "0:42", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_RIGHT);
+    s_mp_bar = ui_mk_bar(scr, 36, 116, 338, 12, 0, 0x141416, 0xFF4F00, 6);
+    s_mp_t1 = ui_mk_label(scr, 36, 136, 100, 26, "0:00", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *memo_play_vp_t2_4 = ui_mk_label(scr, 274, 136, 100, 26, dur_s, &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_RIGHT);
     (void)memo_play_vp_t2_4;
-    lv_obj_t *memo_play_vp_prev_r_5 = ui_mk_rect(scr, 52, 190, 80, 80, 0x1E1E22, 14, false);
-    (void)memo_play_vp_prev_r_5;
+    lv_obj_t *memo_play_vp_prev_r_5 = ui_mk_rect(scr, 52, 190, 80, 80, 0x1E1E22, 14, true);
+    lv_obj_add_event_cb(memo_play_vp_prev_r_5, mp_step_cb, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
     lv_obj_t *memo_play_vp_prev_i_6 = ui_mk_img(scr, 68, 206, &ui_ic_prev, 0xFFFFFF, true);
     (void)memo_play_vp_prev_i_6;
-    lv_obj_t *memo_play_vp_play_r_7 = ui_mk_rect(scr, 165, 190, 80, 80, 0xFF4F00, 14, false);
-    (void)memo_play_vp_play_r_7;
-    lv_obj_t *memo_play_vp_play_i_8 = ui_mk_img(scr, 181, 206, &ui_ic_pause, 0xFFFFFF, true);
-    (void)memo_play_vp_play_i_8;
-    lv_obj_t *memo_play_vp_next_r_9 = ui_mk_rect(scr, 278, 190, 80, 80, 0x1E1E22, 14, false);
-    (void)memo_play_vp_next_r_9;
+    lv_obj_t *memo_play_vp_play_r_7 = ui_mk_rect(scr, 165, 190, 80, 80, 0xFF4F00, 14, true);
+    lv_obj_add_event_cb(memo_play_vp_play_r_7, mp_play_cb, LV_EVENT_CLICKED, NULL);
+    s_mp_play_i = ui_mk_img(scr, 181, 206, &ui_ic_play, 0xFFFFFF, true);
+    lv_obj_t *memo_play_vp_next_r_9 = ui_mk_rect(scr, 278, 190, 80, 80, 0x1E1E22, 14, true);
+    lv_obj_add_event_cb(memo_play_vp_next_r_9, mp_step_cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
     lv_obj_t *memo_play_vp_next_i_10 = ui_mk_img(scr, 294, 206, &ui_ic_next, 0xFFFFFF, true);
     (void)memo_play_vp_next_i_10;
     lv_obj_t *memo_play_vp_del_11 = ui_mk_btn(scr, 16, 310, 378, 80, "DELETE", 0x1E1E22, 0xFF453A, &ui_font_inter_med_28, 14);
-    (void)memo_play_vp_del_11;
+    lv_obj_add_event_cb(memo_play_vp_del_11, mp_delete_cb, LV_EVENT_CLICKED, NULL);
+    if (!s_mp_t) s_mp_t = lv_timer_create(mp_tick_cb, 1000, NULL);
+}
+
+static void music_cmd_cb(lv_event_t *e) {
+    const char *cmd = (const char *)lv_event_get_user_data(e);
+    if (cmd) ble_manager_send_cmd(cmd);
 }
 
 static void build_app_music_player(lv_obj_t *scr) {
+    char title[32], artist[32];
+    bool playing = false;
+    bool has_m = dm_get_music(title, sizeof(title), artist, sizeof(artist), &playing);
+    bool conn = dm_get_ble_connected();
+    if (!conn) {
+        snprintf(title, sizeof(title), "Nothing playing");
+        snprintf(artist, sizeof(artist), "No device");
+    } else if (!has_m) {
+        snprintf(title, sizeof(title), "Ready");
+        snprintf(artist, sizeof(artist), "Phone connected");
+    }
+
     lv_obj_t *music_player_mu_art_0 = ui_mk_rect(scr, 115, 56, 180, 180, 0x1E1E22, 14, false);
     (void)music_player_mu_art_0;
-    lv_obj_t *music_player_mu_art_i_1 = ui_mk_img(scr, 181, 122, &ui_ic_play, 0xFF4F00, true);
+    lv_obj_t *music_player_mu_art_i_1 = ui_mk_img(scr, 181, 122, &ui_ic_play, conn ? 0xFF4F00 : 0x525258, true);
     (void)music_player_mu_art_i_1;
-    lv_obj_t *music_player_mu_title_2 = ui_mk_label(scr, 24, 250, 362, 38, "Midnight City", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *music_player_mu_title_2 = ui_mk_label(scr, 24, 250, 362, 38, title, &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)music_player_mu_title_2;
-    lv_obj_t *music_player_mu_artist_3 = ui_mk_label(scr, 24, 294, 362, 26, "M83", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *music_player_mu_artist_3 = ui_mk_label(scr, 24, 294, 362, 26, artist, &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)music_player_mu_artist_3;
-    lv_obj_t *music_player_mu_bar_4 = ui_mk_bar(scr, 36, 336, 338, 12, 45, 0x141416, 0xFF4F00, 6);
+    lv_obj_t *music_player_mu_bar_4 = ui_mk_bar(scr, 36, 336, 338, 12, playing ? 50 : 0, 0x141416, 0xFF4F00, 6);
     (void)music_player_mu_bar_4;
-    lv_obj_t *music_player_mu_t1_5 = ui_mk_label(scr, 36, 354, 100, 26, "1:24", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *music_player_mu_t1_5 = ui_mk_label(scr, 36, 354, 100, 26, "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)music_player_mu_t1_5;
-    lv_obj_t *music_player_mu_t2_6 = ui_mk_label(scr, 274, 354, 100, 26, "3:45", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *music_player_mu_t2_6 = ui_mk_label(scr, 274, 354, 100, 26, "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)music_player_mu_t2_6;
-    lv_obj_t *music_player_mu_prev_r_7 = ui_mk_rect(scr, 55, 390, 80, 80, 0x141416, 14, false);
-    (void)music_player_mu_prev_r_7;
+    lv_obj_t *music_player_mu_prev_r_7 = ui_mk_rect(scr, 55, 390, 80, 80, 0x141416, 14, true);
+    lv_obj_add_event_cb(music_player_mu_prev_r_7, music_cmd_cb, LV_EVENT_CLICKED, (void *)"MEDIA|PREV");
     lv_obj_t *music_player_mu_prev_i_8 = ui_mk_img(scr, 71, 406, &ui_ic_prev, 0xFFFFFF, true);
     (void)music_player_mu_prev_i_8;
-    lv_obj_t *music_player_mu_play_r_9 = ui_mk_rect(scr, 165, 390, 80, 80, 0xFF4F00, 14, false);
-    (void)music_player_mu_play_r_9;
-    lv_obj_t *music_player_mu_play_i_10 = ui_mk_img(scr, 181, 406, &ui_ic_play, 0xFFFFFF, true);
+    lv_obj_t *music_player_mu_play_r_9 = ui_mk_rect(scr, 165, 390, 80, 80, 0xFF4F00, 14, true);
+    lv_obj_add_event_cb(music_player_mu_play_r_9, music_cmd_cb, LV_EVENT_CLICKED, (void *)"MEDIA|PLAY_PAUSE");
+    lv_obj_t *music_player_mu_play_i_10 = ui_mk_img(scr, 181, 406, playing ? &ui_ic_pause : &ui_ic_play, 0xFFFFFF, true);
     (void)music_player_mu_play_i_10;
-    lv_obj_t *music_player_mu_next_r_11 = ui_mk_rect(scr, 275, 390, 80, 80, 0x141416, 14, false);
-    (void)music_player_mu_next_r_11;
+    lv_obj_t *music_player_mu_next_r_11 = ui_mk_rect(scr, 275, 390, 80, 80, 0x141416, 14, true);
+    lv_obj_add_event_cb(music_player_mu_next_r_11, music_cmd_cb, LV_EVENT_CLICKED, (void *)"MEDIA|NEXT");
     lv_obj_t *music_player_mu_next_i_12 = ui_mk_img(scr, 291, 406, &ui_ic_next, 0xFFFFFF, true);
     (void)music_player_mu_next_i_12;
 }
@@ -1018,9 +1162,9 @@ static void build_app_music_nothing(lv_obj_t *scr) {
     (void)music_nothing_mu_artist_3;
     lv_obj_t *music_nothing_mu_bar_4 = ui_mk_bar(scr, 36, 336, 338, 12, 0, 0x141416, 0xFF4F00, 6);
     (void)music_nothing_mu_bar_4;
-    lv_obj_t *music_nothing_mu_t1_5 = ui_mk_label(scr, 36, 354, 100, 26, "0:00", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *music_nothing_mu_t1_5 = ui_mk_label(scr, 36, 354, 100, 26, "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)music_nothing_mu_t1_5;
-    lv_obj_t *music_nothing_mu_t2_6 = ui_mk_label(scr, 274, 354, 100, 26, "3:45", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *music_nothing_mu_t2_6 = ui_mk_label(scr, 274, 354, 100, 26, "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)music_nothing_mu_t2_6;
     lv_obj_t *music_nothing_mu_prev_r_7 = ui_mk_rect(scr, 55, 390, 80, 80, 0x141416, 14, false);
     (void)music_nothing_mu_prev_r_7;
@@ -1036,15 +1180,31 @@ static void build_app_music_nothing(lv_obj_t *scr) {
     (void)music_nothing_mu_next_i_12;
 }
 
+static void fp_ring_cb(lv_event_t *e) {
+    (void)e;
+    if (!dm_get_ble_connected()) {
+        ui_apps_open("find_phone_off");
+        return;
+    }
+    ble_manager_send_cmd("CMD|FIND_PHONE|1");
+    ui_apps_open("find_phone_ringing");
+}
+
+static void fp_stop_cb(lv_event_t *e) {
+    (void)e;
+    ble_manager_send_cmd("CMD|FIND_PHONE|0");
+    ui_apps_open("find_phone_idle");
+}
+
 static void build_app_find_phone_idle(lv_obj_t *scr) {
     lv_obj_t *find_phone_idle_fp_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Find Phone", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)find_phone_idle_fp_title_0;
     lv_obj_t *find_phone_idle_fp_icon_1 = ui_mk_img(scr, 181, 150, &ui_ic_phone_find, 0xFFFFFF, true);
     (void)find_phone_idle_fp_icon_1;
-    lv_obj_t *find_phone_idle_fp_s_2 = ui_mk_label(scr, 16, 214, 378, 26, "Phone nearby", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *find_phone_idle_fp_s_2 = ui_mk_label(scr, 16, 214, 378, 26, dm_get_ble_connected() ? "Phone nearby" : "No BLE link", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)find_phone_idle_fp_s_2;
     lv_obj_t *find_phone_idle_fp_ring_3 = ui_mk_btn(scr, 16, 300, 378, 80, "RING PHONE", 0xFF4F00, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)find_phone_idle_fp_ring_3;
+    lv_obj_add_event_cb(find_phone_idle_fp_ring_3, fp_ring_cb, LV_EVENT_CLICKED, NULL);
 }
 
 static void build_app_find_phone_ringing(lv_obj_t *scr) {
@@ -1055,7 +1215,7 @@ static void build_app_find_phone_ringing(lv_obj_t *scr) {
     lv_obj_t *find_phone_ringing_fr_t_2 = ui_mk_label(scr, 16, 214, 378, 38, "RINGING", &ui_font_inter_sb_32, 0xFF4F00, LV_TEXT_ALIGN_CENTER);
     (void)find_phone_ringing_fr_t_2;
     lv_obj_t *find_phone_ringing_fr_stop_3 = ui_mk_btn(scr, 16, 300, 378, 80, "STOP", 0x1E1E22, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)find_phone_ringing_fr_stop_3;
+    lv_obj_add_event_cb(find_phone_ringing_fr_stop_3, fp_stop_cb, LV_EVENT_CLICKED, NULL);
 }
 
 static void build_app_find_phone_off(lv_obj_t *scr) {
@@ -1261,7 +1421,14 @@ static void build_app_set_display(lv_obj_t *scr) {
     lv_obj_add_event_cb(set_display_sd_rtw_sw_12, disp_rtw_cb, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
+static void wf_pick_cb(lv_event_t *e) {
+    uint8_t idx = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    ui_set_watchface(idx);
+    ui_apps_close_to_home();
+}
+
 static void build_app_set_display_sc(lv_obj_t *scr) {
+    uint8_t cur_wf = ui_get_watchface();
     lv_obj_t *set_display_sc_sd_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Display", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)set_display_sc_sd_title_0;
     lv_obj_t *set_display_sc_sd_sbtrack_1 = ui_mk_rect(scr, 400, 64, 4, 392, 0x2C2C30, 2, false);
@@ -1270,17 +1437,17 @@ static void build_app_set_display_sc(lv_obj_t *scr) {
     (void)set_display_sc_sd_sb_2;
     lv_obj_t *set_display_sc_sd_l_wf_3 = ui_mk_label(scr, 16, 64, 378, 26, "WATCHFACE", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)set_display_sc_sd_l_wf_3;
-    lv_obj_t *set_display_sc_sd_th0_4 = ui_mk_rect(scr, 16, 100, 160, 200, 0x141416, 14, false);
-    (void)set_display_sc_sd_th0_4;
+    lv_obj_t *set_display_sc_sd_th0_4 = ui_mk_rect(scr, 16, 100, 160, 200, 0x141416, 14, true);
+    lv_obj_add_event_cb(set_display_sc_sd_th0_4, wf_pick_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)0);
     lv_obj_t *set_display_sc_sd_th0_i_5 = ui_mk_img(scr, 16, 100, &ui_thumb_wf_duo, 0xFFFFFF, false);
     (void)set_display_sc_sd_th0_i_5;
-    lv_obj_t *set_display_sc_sd_th1_6 = ui_mk_rect(scr, 234, 100, 160, 200, 0x141416, 14, false);
-    (void)set_display_sc_sd_th1_6;
+    lv_obj_t *set_display_sc_sd_th1_6 = ui_mk_rect(scr, 234, 100, 160, 200, 0x141416, 14, true);
+    lv_obj_add_event_cb(set_display_sc_sd_th1_6, wf_pick_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)1);
     lv_obj_t *set_display_sc_sd_th1_i_7 = ui_mk_img(scr, 234, 100, &ui_thumb_wf_fill, 0xFFFFFF, false);
     (void)set_display_sc_sd_th1_i_7;
-    lv_obj_t *set_display_sc_sd_th0_n_8 = ui_mk_label(scr, 16, 306, 160, 26, "DUO BLOCKS", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *set_display_sc_sd_th0_n_8 = ui_mk_label(scr, 16, 306, 160, 26, "DUO BLOCKS", &ui_font_inter_med_22, cur_wf == 0 ? 0xFFFFFF : 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)set_display_sc_sd_th0_n_8;
-    lv_obj_t *set_display_sc_sd_th1_n_9 = ui_mk_label(scr, 234, 306, 160, 26, "FILL LEVEL", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *set_display_sc_sd_th1_n_9 = ui_mk_label(scr, 234, 306, 160, 26, "FILL LEVEL", &ui_font_inter_med_22, cur_wf == 1 ? 0xFFFFFF : 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)set_display_sc_sd_th1_n_9;
     lv_obj_t *set_display_sc_sd_l_wp_10 = ui_mk_label(scr, 16, 340, 378, 26, "WALLPAPER", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)set_display_sc_sd_l_wp_10;
@@ -1574,34 +1741,59 @@ static void build_app_sys_confirm(lv_obj_t *scr) {
     lv_obj_add_event_cb(sys_confirm_cf_no_5, back_home_cb, LV_EVENT_CLICKED, NULL);
 }
 
+static lv_timer_t *s_pair_t = NULL;
+
+static void pair_tick_cb(lv_timer_t *t) {
+    (void)t;
+    if (ble_manager_is_connected()) {
+        dm_set_ble_connected(true);
+        ui_core_refresh_live();
+        ui_apps_open("set_connection");
+    }
+}
+
+static void pair_del_cb(lv_event_t *e) {
+    (void)e;
+    if (s_pair_t) { lv_timer_del(s_pair_t); s_pair_t = NULL; }
+}
+
 static void build_app_sys_pairing(lv_obj_t *scr) {
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_BT);
+    char bcode[16];
+    snprintf(bcode, sizeof(bcode), "%02X%02X%02X", mac[3], mac[4], mac[5]);
+    lv_obj_add_event_cb(scr, pair_del_cb, LV_EVENT_DELETE, NULL);
+
     lv_obj_t *sys_pairing_pa_icon_0 = ui_mk_img(scr, 181, 60, &ui_ic_bt, 0xFFFFFF, true);
     (void)sys_pairing_pa_icon_0;
-    lv_obj_t *sys_pairing_pa_name_1 = ui_mk_label(scr, 16, 130, 378, 38, "WATCH", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *sys_pairing_pa_name_1 = ui_mk_label(scr, 16, 130, 378, 38, "WatchForge-S3", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)sys_pairing_pa_name_1;
-    lv_obj_t *sys_pairing_pa_code_2 = ui_mk_label(scr, 16, 180, 378, 62, "583942", &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *sys_pairing_pa_code_2 = ui_mk_label(scr, 16, 180, 378, 62, bcode, &ui_font_doto_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)sys_pairing_pa_code_2;
     lv_obj_t *sys_pairing_pa_h1_3 = ui_mk_label(scr, 16, 262, 378, 30, "Open the", &ui_font_inter_med_28, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)sys_pairing_pa_h1_3;
     lv_obj_t *sys_pairing_pa_h2_4 = ui_mk_label(scr, 16, 294, 378, 30, "companion app", &ui_font_inter_med_28, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)sys_pairing_pa_h2_4;
     lv_obj_t *sys_pairing_pa_cancel_5 = ui_mk_btn(scr, 16, 380, 378, 80, "CANCEL", 0x1E1E22, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)sys_pairing_pa_cancel_5;
+    lv_obj_add_event_cb(sys_pairing_pa_cancel_5, nav_app_cb, LV_EVENT_CLICKED, (void *)"set_connection");
+    if (!s_pair_t) s_pair_t = lv_timer_create(pair_tick_cb, 500, NULL);
 }
 
 static void build_app_sys_ota(lv_obj_t *scr) {
+    const esp_app_desc_t *desc = esp_app_get_description();
+    bool wifi_ok = wifi_manager_is_initialized();
     lv_obj_t *sys_ota_ot_title_0 = ui_mk_label(scr, 24, 16, 300, 38, "Update", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)sys_ota_ot_title_0;
-    lv_obj_t *sys_ota_ot_ver_1 = ui_mk_label(scr, 16, 64, 378, 26, "1.0.0 to 1.0.1", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *sys_ota_ot_ver_1 = ui_mk_label(scr, 16, 64, 378, 26, desc ? desc->version : "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)sys_ota_ot_ver_1;
-    lv_obj_t *sys_ota_ot_bar_2 = ui_mk_bar(scr, 36, 140, 338, 16, 45, 0x141416, 0xFF4F00, 8);
+    lv_obj_t *sys_ota_ot_bar_2 = ui_mk_bar(scr, 36, 140, 338, 16, 0, 0x141416, 0xFF4F00, 8);
     (void)sys_ota_ot_bar_2;
-    lv_obj_t *sys_ota_ot_pct_3 = ui_mk_label(scr, 16, 170, 378, 60, "45%", &ui_font_inter_sb_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *sys_ota_ot_pct_3 = ui_mk_label(scr, 16, 170, 378, 60, "0%", &ui_font_inter_sb_56, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)sys_ota_ot_pct_3;
-    lv_obj_t *sys_ota_ot_st_4 = ui_mk_label(scr, 16, 240, 378, 26, "Downloading", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *sys_ota_ot_st_4 = ui_mk_label(scr, 16, 240, 378, 26, wifi_ok ? "Wi-Fi ready" : "Enable Wi-Fi first", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)sys_ota_ot_st_4;
     lv_obj_t *sys_ota_ot_cancel_5 = ui_mk_btn(scr, 16, 380, 378, 80, "CANCEL", 0x1E1E22, 0xFFFFFF, &ui_font_inter_med_28, 14);
-    (void)sys_ota_ot_cancel_5;
+    lv_obj_add_event_cb(sys_ota_ot_cancel_5, nav_app_cb, LV_EVENT_CLICKED, (void *)"set_system");
 }
 
 void ui_apps_open(const char *app_id) {

@@ -41,6 +41,8 @@ static ble_call_cb_t s_call_cb = NULL;
 static ble_wifi_prov_cb_t s_wifi_cb = NULL;
 static ble_device_scanned_cb_t s_scan_dev_cb = NULL;
 static ble_find_watch_cb_t s_find_watch_cb = NULL;
+static ble_media_cb_t s_media_cb = NULL;
+static ble_weather_cb_t s_weather_cb = NULL;
 static uint8_t s_last_telemetry[8] = {0};
 
 static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
@@ -129,6 +131,24 @@ static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
                 if (strncmp(str_buf, "CMD|FIND_WATCH|", 15) == 0) {
                     bool ring = (str_buf[15] == '1');
                     if (s_find_watch_cb) s_find_watch_cb(ring);
+                } else if (strncmp(str_buf, "MEDIA|", 6) == 0) {
+                    // Format: MEDIA|<title>|<artist>|<0|1>
+                    char *t = str_buf + 6;
+                    char *sep1 = strchr(t, '|');
+                    if (sep1) {
+                        *sep1 = '\0';
+                        char *a = sep1 + 1;
+                        char *sep2 = strchr(a, '|');
+                        bool playing = false;
+                        if (sep2) {
+                            *sep2 = '\0';
+                            playing = (*(sep2 + 1) == '1');
+                        }
+                        if (s_media_cb) s_media_cb(t, a, playing);
+                    }
+                } else if (strncmp(str_buf, "WX|", 3) == 0) {
+                    int16_t tc = (int16_t)atoi(str_buf + 3);
+                    if (s_weather_cb) s_weather_cb(tc);
                 } else if (strncmp(str_buf, "CALL:", 5) == 0) {
                     if (s_call_cb) s_call_cb(str_buf + 5, true);
                 } else if (strncmp(str_buf, "MSG:", 4) == 0) {
@@ -437,6 +457,19 @@ esp_err_t ble_manager_send_telemetry(uint16_t bpm, uint8_t spo2, uint32_t steps,
     return ESP_ERR_NO_MEM;
 }
 
+esp_err_t ble_manager_send_cmd(const char *cmd) {
+    if (!cmd || !cmd[0]) return ESP_ERR_INVALID_ARG;
+    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(cmd, strlen(cmd));
+    if (om) {
+        int rc = ble_gatts_notify_custom(s_conn_handle, s_telemetry_val_handle, om);
+        return (rc == 0) ? ESP_OK : ESP_FAIL;
+    }
+    return ESP_ERR_NO_MEM;
+}
+
 esp_err_t ble_manager_start_scan(uint32_t duration_ms) {
     struct ble_gap_disc_params disc_params;
     memset(&disc_params, 0, sizeof(disc_params));
@@ -456,3 +489,5 @@ void ble_manager_set_call_cb(ble_call_cb_t cb) { s_call_cb = cb; }
 void ble_manager_set_wifi_prov_cb(ble_wifi_prov_cb_t cb) { s_wifi_cb = cb; }
 void ble_manager_set_device_scanned_cb(ble_device_scanned_cb_t cb) { s_scan_dev_cb = cb; }
 void ble_manager_set_find_watch_cb(ble_find_watch_cb_t cb) { s_find_watch_cb = cb; }
+void ble_manager_set_media_cb(ble_media_cb_t cb) { s_media_cb = cb; }
+void ble_manager_set_weather_cb(ble_weather_cb_t cb) { s_weather_cb = cb; }

@@ -15,6 +15,8 @@ idf_component_register(
         "data_model.c"
         "app_clock.c"
         "app_util.c"
+        "app_memo.c"
+        "max30103.c"
         ${UI_SRCS}
     INCLUDE_DIRS
         "."

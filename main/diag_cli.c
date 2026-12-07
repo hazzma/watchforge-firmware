@@ -4,6 +4,8 @@
 #include "data_model.h"
 #include "app_clock.h"
 #include "app_util.h"
+#include "app_memo.h"
+#include "max30103.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
@@ -603,10 +605,55 @@ static void process_command(char *line) {
                dm_get_power_save_en() ? 1 : 0, dm_get_charge_limit_80_en() ? 1 : 0,
                (unsigned long)dm_get_steps_goal());
         fflush(stdout);
+    } else if (strcmp(line, "hr") == 0 || strcmp(line, "spo2") == 0) {
+        bool is_spo2 = (strcmp(line, "spo2") == 0);
+        printf("[PPG] Starting %s test (up to 12s, place finger on MAX30103)...\n", is_spo2 ? "SpO2" : "HR");
+        fflush(stdout);
+        max30103_meas_start(is_spo2);
+        uint8_t pct = 0, rem = 0, sp = 0;
+        uint16_t bpm = 0;
+        max30103_meas_state_t st = MAX30103_MEAS_RUNNING;
+        for (int i = 0; i < 130 && st == MAX30103_MEAS_RUNNING; i++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            st = max30103_meas_tick(&pct, &rem, &bpm, &sp);
+        }
+        max30103_meas_stop();
+        if (st == MAX30103_MEAS_DONE) {
+            if (is_spo2) dm_set_spo2_pct(sp); else dm_set_hr_bpm(bpm);
+        }
+        printf("[PPG] Done state=%d (1=run,2=done,3=nofinger,4=nosensor) bpm=%u spo2=%u%% (sensor in SHDN)\n",
+               (int)st, (unsigned)bpm, (unsigned)sp);
+        fflush(stdout);
+    } else if (strncmp(line, "findphone ", 10) == 0) {
+        const char *cmd = (line[10] == '1') ? "CMD|FIND_PHONE|1" : "CMD|FIND_PHONE|0";
+        esp_err_t r = ble_manager_send_cmd(cmd);
+        printf("[BLE] send_cmd('%s') -> %s\n", cmd, esp_err_to_name(r));
+        fflush(stdout);
+    } else if (strncmp(line, "media ", 6) == 0) {
+        const char *arg = line + 6;
+        const char *cmd = (strcmp(arg, "next") == 0) ? "MEDIA|NEXT" :
+                          (strcmp(arg, "prev") == 0) ? "MEDIA|PREV" : "MEDIA|PLAY_PAUSE";
+        esp_err_t r = ble_manager_send_cmd(cmd);
+        printf("[BLE] send_cmd('%s') -> %s\n", cmd, esp_err_to_name(r));
+        fflush(stdout);
+    } else if (strcmp(line, "memo list") == 0) {
+        uint8_t cnt = app_memo_count();
+        printf("[MEMO] count=%u\n", (unsigned)cnt);
+        for (uint8_t i = 0; i < cnt; i++) {
+            char t[24]; uint16_t d = 0;
+            if (app_memo_get(i, t, sizeof(t), &d)) {
+                printf("  #%u %s (%u:%02u)\n", (unsigned)i, t, (unsigned)(d / 60), (unsigned)(d % 60));
+            }
+        }
+        fflush(stdout);
+    } else if (strcmp(line, "memo clear") == 0) {
+        app_memo_clear_all();
+        printf("[MEMO] Cleared\n");
+        fflush(stdout);
     } else if (strcmp(line, "ramlog") == 0) {
         diag_ram_log_dump();
     } else if (strcmp(line, "help") == 0) {
-        printf("Commands: ls on|off|status | rtctrace | sensor | imu | batt | touch | btn | max30103 | vib | time | ble [test] | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
+        printf("Commands: ls on|off|status | rtctrace | sensor | imu | batt | touch | btn | max30103 | hr | spo2 | vib | time | ble [test] | findphone <0|1> | media <play|next|prev> | memo list|clear | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
         fflush(stdout);
     } else {
         printf("[CLI] Unknown command '%s' (type 'help')\n", line);

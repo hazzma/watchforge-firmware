@@ -20,6 +20,7 @@
 #include "display_co5300.h"
 #include "touch_cst9217.h"
 #include "max17048.h"
+#include "max30103.h"
 #include "lsm6dso.h"
 #include "ui_integration.h"
 #include "wifi_manager.h"
@@ -166,6 +167,17 @@ static void on_ble_call(const char *caller, bool incoming) {
 static void on_ble_find_watch(bool ring) {
     diag_ram_log("BLE FIND_WATCH=%d", ring ? 1 : 0);
     gpio_set_level(VIBRATOR_PIN, ring ? 1 : 0);
+}
+
+static void on_ble_media(const char *title, const char *artist, bool playing) {
+    dm_set_music(title, artist, playing);
+    diag_ram_log("BLE MEDIA [%s - %s] play=%d", title ? title : "", artist ? artist : "", playing ? 1 : 0);
+}
+
+static void on_ble_weather(int16_t temp_c) {
+    dm_set_weather(temp_c, true);
+    ui_core_refresh_live();
+    diag_ram_log("BLE WX=%dC", (int)temp_c);
 }
 
 // --- GPIO ISRs (Zero polling, IRAM safe) ---
@@ -387,25 +399,7 @@ static void shutdown_idle_peripherals(void) {
     gpio_set_level(CHRG_EN_PIN, 1);   // Keep LTC4054 PROG enabled at boot
 
     // Put MAX30103 (0x57) into hardware shutdown (REG 0x09 = 0x80) if present on I2C bus
-    if (i2c_bus_handle && i2c_bus_mutex) {
-        if (xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-            if (i2c_master_probe(i2c_bus_handle, MAX30103_I2C_ADDR, 20) == ESP_OK) {
-                i2c_device_config_t dev_cfg = {
-                    .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-                    .device_address = MAX30103_I2C_ADDR,
-                    .scl_speed_hz = I2C_MASTER_FREQ_HZ,
-                };
-                i2c_master_dev_handle_t max30103_dev = NULL;
-                if (i2c_master_bus_add_device(i2c_bus_handle, &dev_cfg, &max30103_dev) == ESP_OK && max30103_dev) {
-                    uint8_t shdn_cmd[2] = {0x09, 0x80};
-                    i2c_master_transmit(max30103_dev, shdn_cmd, sizeof(shdn_cmd), pdMS_TO_TICKS(20));
-                    i2c_master_bus_rm_device(max30103_dev);
-                    ESP_LOGW(TAG, "MAX30103 (0x57) placed in hardware shutdown");
-                }
-            }
-            xSemaphoreGive(i2c_bus_mutex);
-        }
-    }
+    max30103_init();
 }
 
 // --- Interrupt-Driven Event Task (Zero polling) ---
@@ -583,6 +577,10 @@ void app_main(void) {
     ble_manager_set_time_sync_cb(on_ble_time_sync);
     ble_manager_set_wifi_prov_cb(on_ble_wifi_prov);
     ble_manager_set_notif_cb(on_ble_notif);
+    ble_manager_set_call_cb(on_ble_call);
+    ble_manager_set_find_watch_cb(on_ble_find_watch);
+    ble_manager_set_media_cb(on_ble_media);
+    ble_manager_set_weather_cb(on_ble_weather);
     ble_manager_set_call_cb(on_ble_call);
     ble_manager_set_find_watch_cb(on_ble_find_watch);
 
