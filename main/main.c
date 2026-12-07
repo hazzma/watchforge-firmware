@@ -26,6 +26,9 @@
 #include "diag_cli.h"
 #include "ble_manager.h"
 #include "pwr_manager.h"
+#include "data_model.h"
+#include "app_clock.h"
+#include "ui.h"
 
 static const char *TAG = "MAIN";
 
@@ -129,6 +132,7 @@ static void on_ble_time_sync(uint32_t epoch_sec, int16_t timezone_offset_min) {
     format_date_from_tm(&timeinfo);
     ui_update_time(current_hour, current_min, current_sec, s_date_buf);
     save_rtc_nvs();
+    app_clock_reschedule_alarm();
     diag_ram_log("BLE TIME_SYNC %02u:%02u:%02u %s", current_hour, current_min, current_sec, s_date_buf);
 }
 
@@ -140,10 +144,18 @@ static void on_ble_wifi_prov(const char *ssid, const char *password) {
 }
 
 static void on_ble_notif(const char *sender, const char *message) {
+    char tbuf[8] = "--";
+    if (s_time_synced) {
+        snprintf(tbuf, sizeof(tbuf), "%02u:%02u", current_hour, current_min);
+    }
+    dm_notif_push(sender ? sender : "Notice", sender ? sender : "Notice", message ? message : "", tbuf);
+    ui_core_refresh_live();
     diag_ram_log("BLE NOTIF [%s] %s", sender ? sender : "", message ? message : "");
-    gpio_set_level(VIBRATOR_PIN, 1);
-    vTaskDelay(pdMS_TO_TICKS(60));
-    gpio_set_level(VIBRATOR_PIN, 0);
+    if (!dm_get_dnd_en() && dm_get_vib_en()) {
+        gpio_set_level(VIBRATOR_PIN, 1);
+        vTaskDelay(pdMS_TO_TICKS(60));
+        gpio_set_level(VIBRATOR_PIN, 0);
+    }
 }
 
 static void on_ble_call(const char *caller, bool incoming) {
@@ -260,19 +272,27 @@ static void read_battery_once(bool log_to_ram) {
         s_last_volt = v;
         s_last_soc = soc;
         // 80% / 76% charge cutoff hysteresis on CHRG_EN_PIN (GPIO 42)
-        if (!s_chrg_cutoff_active && soc >= 80.0f) {
-            s_chrg_cutoff_active = true;
-            gpio_set_level(CHRG_EN_PIN, 0);
-        } else if (s_chrg_cutoff_active && soc <= 76.0f) {
+        if (dm_get_charge_limit_80_en()) {
+            if (!s_chrg_cutoff_active && soc >= 80.0f) {
+                s_chrg_cutoff_active = true;
+                gpio_set_level(CHRG_EN_PIN, 0);
+            } else if (s_chrg_cutoff_active && soc <= 76.0f) {
+                s_chrg_cutoff_active = false;
+                gpio_set_level(CHRG_EN_PIN, 1);
+            }
+        } else if (s_chrg_cutoff_active) {
             s_chrg_cutoff_active = false;
             gpio_set_level(CHRG_EN_PIN, 1);
         }
         bool charging = (gpio_get_level(CHRG_STAT_PIN) == 0);
+        dm_set_battery((uint16_t)(v * 1000.0f), soc, charging);
+        dm_set_ble_connected(ble_manager_is_connected());
         ui_update_battery(v, soc, charging);
 
         uint16_t hw_steps = 0;
         if (lsm6dso_read_steps(&hw_steps)) {
             s_cur_steps = hw_steps;
+            dm_set_steps(s_cur_steps);
             ui_update_health(s_cur_steps, 0, 0, 0);
         }
         if (ble_manager_is_connected() && pwr_state_get() != PWR_STATE_OFF) {
@@ -522,6 +542,11 @@ static void system_event_task(void *pvParameters) {
     }
 }
 
+static void flush_all_nvs_before_off(void) {
+    save_rtc_nvs();
+    dm_flush_nvs();
+}
+
 void app_main(void) {
     // 1. USB Serial/JTAG VFS
     usb_serial_jtag_vfs_register();
@@ -542,9 +567,12 @@ void app_main(void) {
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+    dm_init();
 
     // 3. Power Manager (80-240 MHz DFS + light_sleep_enable=true)
     pwr_manager_init();
+    pwr_set_screen_timeout_sec(dm_get_screen_timeout());
+    pwr_set_active_brightness((uint8_t)((dm_get_brightness_pct() * 255) / 100));
 
     // 4. Wi-Fi NOT initialized at boot (Fase 1.6)
     wifi_manager_set_scan_cb(on_wifi_scan_done);
@@ -667,10 +695,11 @@ void app_main(void) {
         .on_exit_dim = pwr_on_exit_dim,
         .on_enter_off = pwr_on_enter_off,
         .on_exit_off = pwr_on_exit_off,
-        .on_nvs_flush_before_off = save_rtc_nvs,
+        .on_nvs_flush_before_off = flush_all_nvs_before_off,
     };
     pwr_state_init(&cbs);
     pwr_update_usb_lock(usb_serial_jtag_is_connected(), diag_usb_is_forced_off());
+    app_clock_init();
 
     esp_timer_start_periodic(s_ui_sec_timer, 1000000ULL);
     esp_timer_start_periodic(s_batt_30m_timer, 1800000000ULL); // 30 min ramlog (Gate 1.e)

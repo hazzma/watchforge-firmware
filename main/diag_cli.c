@@ -1,6 +1,9 @@
 #include "diag_cli.h"
 #include "pwr_manager.h"
 #include "ble_manager.h"
+#include "data_model.h"
+#include "app_clock.h"
+#include "app_util.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
@@ -521,10 +524,89 @@ static void process_command(char *line) {
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(50));
         pwr_state_request_off("sleep_test");
+    } else if (strcmp(line, "data") == 0) {
+        dm_dump_cli();
+    } else if (strncmp(line, "calc ", 5) == 0) {
+        char out[32];
+        app_calc_eval_cli(line + 5, out, sizeof(out));
+        printf("[CALC] %s = %s\n", line + 5, out);
+        fflush(stdout);
+    } else if (strcmp(line, "alarm list") == 0) {
+        dm_alarm_t a;
+        for (uint8_t i = 0; i < dm_alarm_count(); i++) {
+            if (dm_alarm_get(i, &a)) {
+                printf("[ALARM] #%u %02u:%02u en=%d\n", (unsigned)i, (unsigned)a.hour, (unsigned)a.min, a.enabled ? 1 : 0);
+            }
+        }
+        fflush(stdout);
+    } else if (strncmp(line, "alarm add ", 10) == 0) {
+        int hh = 0, mm = 0;
+        if (sscanf(line + 10, "%d %d", &hh, &mm) == 2) {
+            dm_alarm_t a = { .hour = (uint8_t)(hh % 24), .min = (uint8_t)(mm % 60), .enabled = true };
+            uint8_t slot = 0;
+            dm_alarm_t cur;
+            for (uint8_t i = 0; i < dm_alarm_count(); i++) {
+                if (dm_alarm_get(i, &cur) && !cur.enabled) { slot = i; break; }
+            }
+            dm_alarm_set(slot, &a);
+            app_clock_reschedule_alarm();
+            printf("[ALARM] Set #%u to %02u:%02u (enabled)\n", (unsigned)slot, (unsigned)a.hour, (unsigned)a.min);
+        } else {
+            printf("[ALARM] Usage: alarm add <HH> <MM>\n");
+        }
+        fflush(stdout);
+    } else if (strncmp(line, "alarm toggle ", 13) == 0) {
+        uint8_t idx = (uint8_t)atoi(line + 13);
+        dm_alarm_toggle(idx);
+        app_clock_reschedule_alarm();
+        dm_alarm_t a;
+        if (dm_alarm_get(idx, &a)) {
+            printf("[ALARM] #%u %02u:%02u en=%d\n", (unsigned)idx, (unsigned)a.hour, (unsigned)a.min, a.enabled ? 1 : 0);
+        }
+        fflush(stdout);
+    } else if (strcmp(line, "notif list") == 0) {
+        uint8_t cnt = dm_notif_count();
+        printf("[NOTIF] count=%u\n", (unsigned)cnt);
+        dm_notif_t n;
+        for (uint8_t i = 0; i < cnt; i++) {
+            if (dm_notif_get(i, &n)) {
+                printf("  #%u [%s] (%s) %s: %s\n", (unsigned)i, n.app, n.time_str, n.title, n.body);
+            }
+        }
+        fflush(stdout);
+    } else if (strncmp(line, "notif add ", 10) == 0) {
+        char app[20] = "TEST";
+        char msg[64] = "";
+        const char *p = line + 10;
+        const char *sp = strchr(p, ' ');
+        if (sp) {
+            size_t al = (size_t)(sp - p);
+            if (al >= sizeof(app)) al = sizeof(app) - 1;
+            memcpy(app, p, al);
+            app[al] = '\0';
+            snprintf(msg, sizeof(msg), "%s", sp + 1);
+        } else {
+            snprintf(msg, sizeof(msg), "%s", p);
+        }
+        dm_notif_push(app, app, msg, "12:00");
+        printf("[NOTIF] Pushed [%s] %s (count=%u)\n", app, msg, (unsigned)dm_notif_count());
+        fflush(stdout);
+    } else if (strcmp(line, "notif clear") == 0) {
+        dm_notif_clear_all();
+        printf("[NOTIF] Cleared all\n");
+        fflush(stdout);
+    } else if (strcmp(line, "settings") == 0) {
+        printf("[SETTINGS] bright=%u%% timeout=%us dnd=%d rtw=%d vib=%d hr_iv=%um ps=%d cap80=%d goal=%lu\n",
+               (unsigned)dm_get_brightness_pct(), (unsigned)dm_get_screen_timeout(),
+               dm_get_dnd_en() ? 1 : 0, dm_get_raise_to_wake_en() ? 1 : 0,
+               dm_get_vib_en() ? 1 : 0, (unsigned)dm_get_hr_interval_min(),
+               dm_get_power_save_en() ? 1 : 0, dm_get_charge_limit_80_en() ? 1 : 0,
+               (unsigned long)dm_get_steps_goal());
+        fflush(stdout);
     } else if (strcmp(line, "ramlog") == 0) {
         diag_ram_log_dump();
     } else if (strcmp(line, "help") == 0) {
-        printf("Commands: ls on|off|status | rtctrace | sensor | imu | batt | touch | btn | max30103 | vib | time | ble [test] | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
+        printf("Commands: ls on|off|status | rtctrace | sensor | imu | batt | touch | btn | max30103 | vib | time | ble [test] | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
         fflush(stdout);
     } else {
         printf("[CLI] Unknown command '%s' (type 'help')\n", line);

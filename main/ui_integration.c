@@ -5,6 +5,8 @@
 #include "wifi_manager.h"
 #include "pwr_manager.h"
 #include "ui/ui.h"
+#include "data_model.h"
+#include "ble_manager.h"
 #include "lvgl.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -646,6 +648,9 @@ static void bright_slider_event_cb(lv_event_t *e) {
         // Map 0..100% to 15..255 to keep safe minimum visible brightness
         uint8_t d_bright = (uint8_t)(15 + ((val * (255 - 15)) / 100));
         display_set_brightness(d_bright);
+        dm_set_brightness_pct((uint8_t)val);
+        pwr_set_active_brightness(d_bright);
+        ui_core_refresh_live();
         ESP_LOGD(TAG, "AMOLED Brightness adjusted: %ld%% (raw 0x%02X)", (long)val, d_bright);
     }
 }
@@ -834,10 +839,10 @@ void ui_update_battery(float voltage, float percentage, bool is_charging) {
     if (percentage < 0.0f) percentage = 0.0f;
 
     uint8_t pct_i = (uint8_t)(percentage + 0.5f);
-    if (pct_i == s_cur_batt) return;
     if (!ui_lvgl_lock()) return;
     s_cur_batt = pct_i;
-    ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, false);
+    ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, ble_manager_is_connected());
+    ui_core_refresh_live();
     ui_lvgl_unlock();
 }
 
@@ -845,11 +850,11 @@ void ui_update_health(uint32_t steps, uint16_t bpm, uint8_t spo2, uint16_t co2) 
     (void)spo2;
     (void)co2;
     if (!lvgl_ready || s_display_sleeping) return;
-    if (steps == s_cur_steps && bpm == s_cur_bpm) return;
     if (!ui_lvgl_lock()) return;
     s_cur_steps = steps;
     s_cur_bpm = bpm;
-    ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, false);
+    ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, ble_manager_is_connected());
+    ui_core_refresh_live();
     ui_lvgl_unlock();
 }
 

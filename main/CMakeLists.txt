@@ -12,6 +12,9 @@ idf_component_register(
         "ble_manager.c"
         "pwr_manager.c"
         "diag_cli.c"
+        "data_model.c"
+        "app_clock.c"
+        "app_util.c"
         ${UI_SRCS}
     INCLUDE_DIRS
         "."
