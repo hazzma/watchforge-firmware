@@ -204,8 +204,9 @@ static esp_err_t IRAM_ATTR pm_light_sleep_exit_cb(int64_t sleep_time_us, void *a
             gpio_get_level(BTN_5_PIN) == 0 ||
             gpio_get_level(BTN_7_PIN) == 0 ||
             gpio_get_level(BTN_16_PIN) == 0) {
+            BaseType_t hpw = pdFALSE;
             if (s_evt_task_handle) {
-                xTaskNotify(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits);
+                xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits, &hpw);
             }
         }
     }
@@ -269,10 +270,12 @@ static void arm_button_light_sleep_wakeup(void) {
     }
     const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
     for (int i = 0; i < 3; i++) {
+        gpio_intr_disable(pins[i]);
         gpio_sleep_sel_dis(pins[i]);
         gpio_pullup_en(pins[i]);
         gpio_pulldown_dis(pins[i]);
         gpio_wakeup_enable(pins[i], GPIO_INTR_LOW_LEVEL);
+        gpio_intr_enable(pins[i]);
     }
     esp_sleep_enable_gpio_wakeup();
 }
@@ -458,6 +461,7 @@ static void system_event_task(void *pvParameters) {
             int b5 = gpio_get_level(BTN_5_PIN);
             int b16 = gpio_get_level(BTN_16_PIN);
             power_state_t st = pwr_state_get();
+            bool off_requested = false;
 
             if (st == PWR_STATE_OFF) {
                 if (b7 == 0 || b5 == 0 || b16 == 0) {
@@ -494,6 +498,7 @@ static void system_event_task(void *pvParameters) {
                         } else {
                             diag_ram_log("BTN7 -> OFF");
                             if (usb_serial_jtag_is_connected()) printf("[BTN] BTN_7 (GPIO7) -> OFF\n");
+                            off_requested = true;
                             pwr_state_request_off("btn7");
                         }
                     }
@@ -505,7 +510,7 @@ static void system_event_task(void *pvParameters) {
             last_b5 = b5;
             last_b16 = b16;
 
-            if (pwr_state_get() != PWR_STATE_OFF) {
+            if (!off_requested && pwr_state_get() != PWR_STATE_OFF) {
                 gpio_set_intr_type(BTN_5_PIN, GPIO_INTR_ANYEDGE);
                 gpio_set_intr_type(BTN_7_PIN, GPIO_INTR_ANYEDGE);
                 gpio_set_intr_type(BTN_16_PIN, GPIO_INTR_ANYEDGE);
