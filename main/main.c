@@ -194,7 +194,9 @@ static void IRAM_ATTR btn_gpio_isr_handler(void *arg) {
     if (hpw) portYIELD_FROM_ISR();
 }
 
-#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+#if !CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+#error "CONFIG_PM_LIGHT_SLEEP_CALLBACKS must be enabled for light-sleep GPIO wake!"
+#endif
 static esp_err_t IRAM_ATTR pm_light_sleep_exit_cb(int64_t sleep_time_us, void *arg) {
     (void)sleep_time_us;
     (void)arg;
@@ -214,7 +216,6 @@ static esp_err_t IRAM_ATTR pm_light_sleep_exit_cb(int64_t sleep_time_us, void *a
     }
     return ESP_OK;
 }
-#endif
 
 static void IRAM_ATTR chrg_gpio_isr_handler(void *arg) {
     (void)arg;
@@ -454,6 +455,9 @@ static void system_event_task(void *pvParameters) {
             if (st == PWR_STATE_OFF) {
                 pwr_state_request_on("btn");
                 btn7_long_fired = true;
+                if (mask & (1U << BTN_7_PIN))  last_b7  = 0;
+                if (mask & (1U << BTN_5_PIN))  last_b5  = 0;
+                if (mask & (1U << BTN_16_PIN)) last_b16 = 0;
             }
             if (s_btn_debounce_timer) {
                 esp_timer_stop(s_btn_debounce_timer);
@@ -522,8 +526,6 @@ static void system_event_task(void *pvParameters) {
                 gpio_intr_enable(BTN_5_PIN);
                 gpio_intr_enable(BTN_7_PIN);
                 gpio_intr_enable(BTN_16_PIN);
-            } else {
-                arm_button_light_sleep_wakeup();
             }
         }
 
