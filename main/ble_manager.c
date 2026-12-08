@@ -43,6 +43,7 @@ static ble_device_scanned_cb_t s_scan_dev_cb = NULL;
 static ble_find_watch_cb_t s_find_watch_cb = NULL;
 static ble_media_cb_t s_media_cb = NULL;
 static ble_weather_cb_t s_weather_cb = NULL;
+static bool s_ble_enabled = true;
 static uint8_t s_last_telemetry[8] = {0};
 
 static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
@@ -212,6 +213,7 @@ static void adv_slow_timer_cb(void *arg) {
 }
 
 static void ble_advertise_mode(bool fast) {
+    if (!s_ble_enabled) return;
     struct ble_gap_adv_params adv_params;
     struct ble_hs_adv_fields fields;
     int rc;
@@ -255,6 +257,7 @@ static void ble_advertise_mode(bool fast) {
 }
 
 static void ble_advertise(void) {
+    if (!s_ble_enabled) return;
     s_fast_adv = true;
     ble_advertise_mode(true);
 }
@@ -409,7 +412,29 @@ esp_err_t ble_manager_start_advertising(void) {
     return ESP_OK;
 }
 
+void ble_manager_set_enabled(bool en) {
+    s_ble_enabled = en;
+    if (!en) {
+        if (s_adv_slow_timer) esp_timer_stop(s_adv_slow_timer);
+        ble_gap_adv_stop();
+        if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        diag_ram_log("BLE disabled by user");
+    } else {
+        if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+            ble_advertise();
+        }
+        diag_ram_log("BLE enabled by user");
+    }
+}
+
+bool ble_manager_is_enabled(void) {
+    return s_ble_enabled;
+}
+
 void ble_manager_set_pairing_mode(void) {
+    if (!s_ble_enabled) ble_manager_set_enabled(true);
     if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
         ble_gap_adv_stop();
         ble_advertise();

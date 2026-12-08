@@ -22,6 +22,25 @@
 
 static lv_obj_t *s_app_scr = NULL;
 
+#define UI_NAV_STACK_MAX 8
+static const char *s_nav_stack[UI_NAV_STACK_MAX];
+static uint8_t s_nav_depth = 0;
+static const char *s_cur_app_id = NULL;
+
+static void ui_apps_open_internal(const char *app_id, lv_scr_load_anim_t anim, bool push_prev);
+
+static bool is_transient_app(const char *id) {
+    if (!id) return true;
+    return (strcmp(id, "health_hr_measuring") == 0 ||
+            strcmp(id, "health_spo2_measuring") == 0 ||
+            strcmp(id, "clock_timer_run") == 0 ||
+            strcmp(id, "clock_timer_done") == 0 ||
+            strcmp(id, "memo_recording") == 0 ||
+            strcmp(id, "find_phone_ringing") == 0 ||
+            strcmp(id, "sys_confirm") == 0 ||
+            strcmp(id, "sys_pairing") == 0);
+}
+
 static void nav_app_cb(lv_event_t *e) {
     const char *tgt = (const char *)lv_event_get_user_data(e);
     if (tgt) ui_apps_open(tgt);
@@ -40,7 +59,7 @@ static void power_off_confirm_cb(lv_event_t *e) {
 static void edge_gesture_cb(lv_event_t *e) {
     (void)e;
     lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
-    if (dir == LV_DIR_RIGHT) ui_apps_close_to_home();
+    if (dir == LV_DIR_RIGHT) ui_apps_go_back();
 }
 
 static void notif_detail_dismiss_cb(lv_event_t *e) {
@@ -1310,6 +1329,27 @@ static void conn_forget_cb(lv_event_t *e) {
     ui_core_refresh_live();
 }
 
+static void conn_bt_sw_cb(lv_event_t *e) {
+    lv_obj_t *sw = lv_event_get_target(e);
+    bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    ble_manager_set_enabled(on);
+    dm_set_bt_en(on);
+    if (!on) dm_set_ble_connected(false);
+    if (s_conn_bt_v) {
+        if (!on) {
+            lv_label_set_text(s_conn_bt_v, "OFF");
+            lv_obj_set_style_text_color(s_conn_bt_v, lv_color_hex(0x8E8E93), LV_PART_MAIN);
+        } else if (ble_manager_is_connected()) {
+            lv_label_set_text(s_conn_bt_v, "CONNECTED");
+            lv_obj_set_style_text_color(s_conn_bt_v, lv_color_hex(0x30D158), LV_PART_MAIN);
+        } else {
+            lv_label_set_text(s_conn_bt_v, "ON");
+            lv_obj_set_style_text_color(s_conn_bt_v, lv_color_hex(0xFF4F00), LV_PART_MAIN);
+        }
+    }
+    ui_core_refresh_live();
+}
+
 static void conn_wifi_cb(lv_event_t *e) {
     lv_obj_t *sw = lv_event_get_target(e);
     bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
@@ -1325,7 +1365,8 @@ static void conn_wifi_cb(lv_event_t *e) {
 static void conn_del_cb(lv_event_t *e) { (void)e; s_conn_bt_v = NULL; s_conn_hint = NULL; }
 
 static void build_app_set_connection(lv_obj_t *scr) {
-    bool bt_on = dm_get_ble_connected();
+    bool bt_en = ble_manager_is_enabled();
+    bool bt_conn = dm_get_ble_connected();
     bool wifi_on = wifi_manager_is_initialized();
     lv_obj_add_event_cb(scr, conn_del_cb, LV_EVENT_DELETE, NULL);
 
@@ -1333,9 +1374,13 @@ static void build_app_set_connection(lv_obj_t *scr) {
     (void)set_connection_sc_title_0;
     lv_obj_t *set_connection_sc_bt_r_1 = ui_mk_rect(scr, 16, 64, 378, 80, 0x141416, 14, false);
     (void)set_connection_sc_bt_r_1;
-    lv_obj_t *set_connection_sc_bt_l_2 = ui_mk_label(scr, 36, 89, 190, 30, "Bluetooth", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *set_connection_sc_bt_l_2 = ui_mk_label(scr, 36, 89, 150, 30, "Bluetooth", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)set_connection_sc_bt_l_2;
-    s_conn_bt_v = ui_mk_label(scr, 236, 91, 138, 26, bt_on ? "CONNECTED" : "DISCONNECTED", &ui_font_inter_med_22, bt_on ? 0x30D158 : 0xFF453A, LV_TEXT_ALIGN_RIGHT);
+    const char *bt_txt = !bt_en ? "OFF" : (bt_conn ? "CONNECTED" : "ON");
+    uint32_t bt_col = !bt_en ? 0x8E8E93 : (bt_conn ? 0x30D158 : 0xFF4F00);
+    s_conn_bt_v = ui_mk_label(scr, 186, 91, 112, 26, bt_txt, &ui_font_inter_med_22, bt_col, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_t *set_connection_sc_bt_sw_3b = ui_mk_switch(scr, 306, 82, 80, 44, bt_en, 0xFF4F00, 0x141416);
+    lv_obj_add_event_cb(set_connection_sc_bt_sw_3b, conn_bt_sw_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_t *set_connection_sc_pair_4 = ui_mk_btn(scr, 16, 154, 184, 80, "PAIR", 0xFF4F00, 0xFFFFFF, &ui_font_inter_med_28, 14);
     lv_obj_add_event_cb(set_connection_sc_pair_4, conn_pair_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *set_connection_sc_forget_5 = ui_mk_btn(scr, 210, 154, 184, 80, "FORGET", 0x1E1E22, 0xFFFFFF, &ui_font_inter_med_28, 14);
@@ -1367,8 +1412,10 @@ static void disp_bright_cb(lv_event_t *e) {
     lv_obj_t *sl = lv_event_get_target(e);
     uint8_t pct = (uint8_t)lv_slider_get_value(sl);
     if (pct < 5) pct = 5;
+    uint8_t hw = (uint8_t)(15 + (pct * 240) / 100);
     dm_set_brightness_pct(pct);
-    pwr_set_active_brightness((uint8_t)(15 + (pct * 240) / 100));
+    pwr_set_active_brightness(hw);
+    display_set_brightness(hw);
     ui_core_refresh_live();
 }
 
@@ -1401,6 +1448,8 @@ static void build_app_set_display(lv_obj_t *scr) {
     lv_obj_t *set_display_sd_l_br_3 = ui_mk_label(scr, 16, 64, 378, 26, "BRIGHTNESS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)set_display_sd_l_br_3;
     lv_obj_t *set_display_sd_sl_4 = ui_mk_slider(scr, 26, 120, 358, 12, dm_get_brightness_pct(), 0xFF4F00, 0x141416);
+    lv_obj_set_ext_click_area(set_display_sd_sl_4, 24);
+    lv_obj_clear_flag(set_display_sd_sl_4, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(set_display_sd_sl_4, disp_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_t *set_display_sd_l_to_5 = ui_mk_label(scr, 16, 210, 378, 26, "SCREEN TIMEOUT", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)set_display_sd_l_to_5;
@@ -1797,7 +1846,21 @@ static void build_app_sys_ota(lv_obj_t *scr) {
 }
 
 void ui_apps_open(const char *app_id) {
+    ui_apps_open_internal(app_id, LV_SCR_LOAD_ANIM_MOVE_LEFT, true);
+}
+
+static void ui_apps_open_internal(const char *app_id, lv_scr_load_anim_t anim, bool push_prev) {
     if (!app_id) return;
+    if (push_prev && s_app_scr != NULL && lv_scr_act() == s_app_scr &&
+        s_cur_app_id != NULL && strcmp(s_cur_app_id, app_id) != 0 &&
+        !is_transient_app(s_cur_app_id)) {
+        if (s_nav_depth < UI_NAV_STACK_MAX) {
+            s_nav_stack[s_nav_depth++] = s_cur_app_id;
+        } else {
+            memmove(&s_nav_stack[0], &s_nav_stack[1], sizeof(s_nav_stack[0]) * (UI_NAV_STACK_MAX - 1));
+            s_nav_stack[UI_NAV_STACK_MAX - 1] = s_cur_app_id;
+        }
+    }
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, LV_PART_MAIN);
@@ -1851,14 +1914,28 @@ void ui_apps_open(const char *app_id) {
 
     bool del_prev = (s_app_scr != NULL && lv_scr_act() == s_app_scr);
     s_app_scr = scr;
-    lv_scr_load_anim(scr, LV_SCR_LOAD_ANIM_MOVE_LEFT, 160, 0, del_prev);
+    s_cur_app_id = app_id;
+    lv_scr_load_anim(scr, anim, 160, 0, del_prev);
 }
 
 bool ui_apps_is_open(void) {
     return (s_app_scr != NULL && lv_scr_act() == s_app_scr);
 }
 
+void ui_apps_go_back(void) {
+    if (s_nav_depth > 0) {
+        const char *prev = s_nav_stack[--s_nav_depth];
+        ui_apps_open_internal(prev, LV_SCR_LOAD_ANIM_MOVE_RIGHT, false);
+    } else {
+        s_cur_app_id = NULL;
+        s_app_scr = NULL;
+        ui_return_main_keep_tile();
+    }
+}
+
 void ui_apps_close_to_home(void) {
+    s_nav_depth = 0;
+    s_cur_app_id = NULL;
     ui_return_home_screen();
     s_app_scr = NULL;
 }

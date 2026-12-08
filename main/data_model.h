@@ -69,6 +69,8 @@ void dm_set_charge_limit_80_en(bool en);
 bool dm_get_charge_limit_80_en(void);
 void dm_set_hr_interval_min(uint16_t min);
 uint16_t dm_get_hr_interval_min(void);
+void dm_set_bt_en(bool en);
+bool dm_get_bt_en(void);
 
 // Notifications ring buffer
 void dm_notif_push(const char *app, const char *title, const char *body, const char *time_str);

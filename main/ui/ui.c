@@ -46,3 +46,9 @@ void ui_return_home_screen(void) {
         lv_obj_set_tile_id(ui_main_tileview, 1, 1, LV_ANIM_OFF);
     }
 }
+
+void ui_return_main_keep_tile(void) {
+    if (ui_scr_main && lv_scr_act() != ui_scr_main) {
+        lv_scr_load_anim(ui_scr_main, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 160, 0, true);
+    }
+}

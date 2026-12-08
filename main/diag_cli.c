@@ -1,6 +1,7 @@
 #include "diag_cli.h"
 #include "pwr_manager.h"
 #include "ble_manager.h"
+#include "wifi_manager.h"
 #include "data_model.h"
 #include "app_clock.h"
 #include "app_util.h"
@@ -650,10 +651,29 @@ static void process_command(char *line) {
         app_memo_clear_all();
         printf("[MEMO] Cleared\n");
         fflush(stdout);
+    } else if (strcmp(line, "bt on") == 0) {
+        ble_manager_set_enabled(true);
+        dm_set_bt_en(true);
+        printf("[BLE] Enabled\n");
+        fflush(stdout);
+    } else if (strcmp(line, "bt off") == 0) {
+        ble_manager_set_enabled(false);
+        dm_set_bt_en(false);
+        dm_set_ble_connected(false);
+        printf("[BLE] Disabled\n");
+        fflush(stdout);
+    } else if (strcmp(line, "wifi on") == 0) {
+        esp_err_t r = wifi_manager_init();
+        printf("[WIFI] Init -> %s\n", esp_err_to_name(r));
+        fflush(stdout);
+    } else if (strcmp(line, "wifi off") == 0) {
+        wifi_manager_deinit();
+        printf("[WIFI] Deinitialized\n");
+        fflush(stdout);
     } else if (strcmp(line, "ramlog") == 0) {
         diag_ram_log_dump();
     } else if (strcmp(line, "help") == 0) {
-        printf("Commands: ls on|off|status | rtctrace | sensor | imu | batt | touch | btn | max30103 | hr | spo2 | vib | time | ble [test] | findphone <0|1> | media <play|next|prev> | memo list|clear | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
+        printf("Commands: ls on|off|status | rtctrace | sensor | imu | batt | touch | btn | max30103 | hr | spo2 | vib | time | ble [test] | bt on|off | wifi on|off | findphone <0|1> | media <play|next|prev> | memo list|clear | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
         fflush(stdout);
     } else {
         printf("[CLI] Unknown command '%s' (type 'help')\n", line);

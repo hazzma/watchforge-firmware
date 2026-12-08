@@ -35,6 +35,7 @@ typedef struct {
     bool     power_save_en;
     bool     charge_limit_80_en;
     uint16_t hr_interval_min;
+    bool     bt_en;
 
     // Notifications (newest at index 0)
     dm_notif_t notifs[DM_NOTIF_MAX];
@@ -82,6 +83,7 @@ void dm_init(void) {
     s_dm.vib_en = true;
     s_dm.charge_limit_80_en = true;
     s_dm.hr_interval_min = 30;
+    s_dm.bt_en = true;
     s_dm.next_notif_id = 1;
 
     // Default 2 editable alarm slots (disabled by default)
@@ -104,6 +106,7 @@ void dm_init(void) {
         if (nvs_get_u8(h, "psave", &u8) == ESP_OK) s_dm.power_save_en = (u8 != 0);
         if (nvs_get_u8(h, "lim80", &u8) == ESP_OK) s_dm.charge_limit_80_en = (u8 != 0);
         if (nvs_get_u16(h, "hr_iv", &u16) == ESP_OK) s_dm.hr_interval_min = u16;
+        if (nvs_get_u8(h, "bt_en", &u8) == ESP_OK) s_dm.bt_en = (u8 != 0);
         size_t al_sz = sizeof(s_dm.alarms);
         nvs_get_blob(h, "alarms", s_dm.alarms, &al_sz);
         nvs_close(h);
@@ -135,6 +138,7 @@ void dm_flush_nvs(void) {
         nvs_set_u8(h, "psave", snap.power_save_en ? 1 : 0);
         nvs_set_u8(h, "lim80", snap.charge_limit_80_en ? 1 : 0);
         nvs_set_u16(h, "hr_iv", snap.hr_interval_min);
+        nvs_set_u8(h, "bt_en", snap.bt_en ? 1 : 0);
         nvs_set_blob(h, "alarms", snap.alarms, sizeof(snap.alarms));
         nvs_commit(h);
         nvs_close(h);
@@ -254,6 +258,9 @@ bool dm_get_charge_limit_80_en(void) { dm_lock(); bool v = s_dm.charge_limit_80_
 
 void dm_set_hr_interval_min(uint16_t min) { dm_lock(); s_dm.hr_interval_min = min; dm_unlock(); dm_mark_dirty(); }
 uint16_t dm_get_hr_interval_min(void) { dm_lock(); uint16_t v = s_dm.hr_interval_min; dm_unlock(); return v; }
+
+void dm_set_bt_en(bool en) { dm_lock(); s_dm.bt_en = en; dm_unlock(); dm_mark_dirty(); }
+bool dm_get_bt_en(void) { dm_lock(); bool v = s_dm.bt_en; dm_unlock(); return v; }
 
 void dm_notif_push(const char *app, const char *title, const char *body, const char *time_str) {
     dm_lock();

@@ -6,12 +6,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "hal/gpio_ll.h"
 #include "soc/gpio_struct.h"
 #include "driver/i2c_master.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
 #include "esp_sleep.h"
 #include "nvs_flash.h"
@@ -192,6 +194,21 @@ static void IRAM_ATTR btn_gpio_isr_handler(void *arg) {
     if (hpw) portYIELD_FROM_ISR();
 }
 
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+static esp_err_t IRAM_ATTR pm_light_sleep_exit_cb(int64_t sleep_time_us, void *arg) {
+    (void)sleep_time_us;
+    (void)arg;
+    uint32_t causes = esp_sleep_get_wakeup_causes();
+    if ((causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) && pwr_state_get() == PWR_STATE_OFF) {
+        BaseType_t hpw = pdFALSE;
+        if (s_evt_task_handle) {
+            xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits, &hpw);
+        }
+    }
+    return ESP_OK;
+}
+#endif
+
 static void IRAM_ATTR chrg_gpio_isr_handler(void *arg) {
     (void)arg;
     BaseType_t hpw = pdFALSE;
@@ -237,18 +254,20 @@ static void batt_30m_cb(void *arg) {
 }
 
 static void arm_button_light_sleep_wakeup(void) {
+    // Wait briefly for any active button press/bounce to release before arming LOW-level wakeup
+    for (int w = 0; w < 30; w++) {
+        if (gpio_get_level(BTN_5_PIN) == 1 &&
+            gpio_get_level(BTN_7_PIN) == 1 &&
+            gpio_get_level(BTN_16_PIN) == 1) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
     for (int i = 0; i < 3; i++) {
         gpio_sleep_sel_dis(pins[i]);
-        // Only arm LOW-level wakeup + NEGEDGE ISR if button is currently released (HIGH)
-        if (gpio_get_level(pins[i]) == 1) {
-            gpio_set_intr_type(pins[i], GPIO_INTR_NEGEDGE);
-            gpio_intr_enable(pins[i]);
-            gpio_wakeup_enable(pins[i], GPIO_INTR_LOW_LEVEL);
-        } else {
-            gpio_intr_disable(pins[i]);
-            gpio_wakeup_disable(pins[i]);
-        }
+        gpio_wakeup_enable(pins[i], GPIO_INTR_LOW_LEVEL);
+        gpio_intr_enable(pins[i]);
     }
     esp_sleep_enable_gpio_wakeup();
 }
@@ -565,6 +584,13 @@ void app_main(void) {
 
     // 3. Power Manager (80-240 MHz DFS + light_sleep_enable=true)
     pwr_manager_init();
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    esp_pm_sleep_cbs_register_config_t ls_cbs = {
+        .exit_cb = pm_light_sleep_exit_cb,
+        .exit_cb_prior = 0,
+    };
+    esp_pm_light_sleep_register_cbs(&ls_cbs);
+#endif
     pwr_set_screen_timeout_sec(dm_get_screen_timeout());
     pwr_set_active_brightness((uint8_t)((dm_get_brightness_pct() * 255) / 100));
 
@@ -574,6 +600,9 @@ void app_main(void) {
 
     // 5. NimBLE 5.0 (with Modem Sleep + MAIN_XTAL)
     ble_manager_init("WatchForge-S3");
+    if (!dm_get_bt_en()) {
+        ble_manager_set_enabled(false);
+    }
     ble_manager_set_time_sync_cb(on_ble_time_sync);
     ble_manager_set_wifi_prov_cb(on_ble_wifi_prov);
     ble_manager_set_notif_cb(on_ble_notif);
@@ -655,6 +684,7 @@ void app_main(void) {
         ESP_LOGE(TAG, "gpio_install_isr_service failed: %s", esp_err_to_name(isr_err));
     }
 
+    rtc_gpio_deinit(BTN_7_PIN);
     gpio_config_t btn_cfg = {
         .pin_bit_mask = (1ULL << BTN_5_PIN) | (1ULL << BTN_7_PIN) | (1ULL << BTN_16_PIN),
         .mode = GPIO_MODE_INPUT,

@@ -27,6 +27,8 @@ esp_err_t ble_manager_init(const char *device_name);
  * @brief Start fast advertising for mobile companion app connection
  */
 esp_err_t ble_manager_start_advertising(void);
+void ble_manager_set_enabled(bool en);
+bool ble_manager_is_enabled(void);
 void ble_manager_set_pairing_mode(void);
 void ble_manager_set_screen_state(bool active);
 void ble_manager_get_conn_info(bool *connected, uint16_t *itvl_units, uint16_t *latency, uint16_t *sup_timeout_10ms);
