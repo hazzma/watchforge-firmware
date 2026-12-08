@@ -198,14 +198,19 @@ static void IRAM_ATTR btn_gpio_isr_handler(void *arg) {
 static esp_err_t IRAM_ATTR pm_light_sleep_exit_cb(int64_t sleep_time_us, void *arg) {
     (void)sleep_time_us;
     (void)arg;
-    if (pwr_state_get() == PWR_STATE_OFF) {
-        uint32_t causes = esp_sleep_get_wakeup_causes();
-        // EXT1 routes pads to RTC mux, so digital gpio_get_level is unreliable here: trust the cause bits.
-        if (causes & (BIT(ESP_SLEEP_WAKEUP_EXT1) | BIT(ESP_SLEEP_WAKEUP_GPIO))) {
-            if (s_evt_task_handle) {
-                xTaskNotify(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits);
-            }
+    if (pwr_state_get() == PWR_STATE_OFF &&
+        (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_GPIO))) {
+        uint32_t m = 0;
+        if (gpio_get_level(BTN_5_PIN) == 0)  m |= (1U << BTN_5_PIN);
+        if (gpio_get_level(BTN_7_PIN) == 0)  m |= (1U << BTN_7_PIN);
+        if (gpio_get_level(BTN_16_PIN) == 0) m |= (1U << BTN_16_PIN);
+        if (m == 0) m = (1U << BTN_7_PIN);
+        s_isr_btn_mask |= m;
+        BaseType_t hpw = pdFALSE;
+        if (s_evt_task_handle) {
+            xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits, &hpw);
         }
+        if (hpw) portYIELD_FROM_ISR();
     }
     return ESP_OK;
 }
@@ -256,8 +261,9 @@ static void batt_30m_cb(void *arg) {
 }
 
 static void arm_button_light_sleep_wakeup(void) {
-    // Wait briefly for any active button press/bounce to release before arming LOW-level wakeup
-    for (int w = 0; w < 30; w++) {
+    const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
+    // Wait up to 1s for any active button press/bounce to release
+    for (int w = 0; w < 100; w++) {
         if (gpio_get_level(BTN_5_PIN) == 1 &&
             gpio_get_level(BTN_7_PIN) == 1 &&
             gpio_get_level(BTN_16_PIN) == 1) {
@@ -265,35 +271,22 @@ static void arm_button_light_sleep_wakeup(void) {
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
-    const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
-    uint64_t ext1_mask = 0;
     for (int i = 0; i < 3; i++) {
         gpio_intr_disable(pins[i]);
         gpio_sleep_sel_dis(pins[i]);
         gpio_pullup_en(pins[i]);
         gpio_pulldown_dis(pins[i]);
-        gpio_wakeup_enable(pins[i], GPIO_INTR_LOW_LEVEL);
-        ext1_mask |= (1ULL << pins[i]);
+        if (gpio_get_level(pins[i]) == 1) {
+            gpio_wakeup_enable(pins[i], GPIO_INTR_LOW_LEVEL);
+        }
     }
     esp_sleep_enable_gpio_wakeup();
-    // EXT1 (RTC controller, level LOW) is the same proven path that wakes from deep sleep on GPIO7;
-    // use it for light sleep too so wake never depends on the digital GPIO interrupt matrix.
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
-    esp_sleep_enable_ext1_wakeup_io(ext1_mask, ESP_EXT1_WAKEUP_ANY_LOW);
 }
 
 static void disarm_button_light_sleep_wakeup(void) {
-    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_AUTO);
     const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
     for (int i = 0; i < 3; i++) {
-        // EXT1 prepare muxed the pad to RTC; hand it back to the digital GPIO matrix
-        rtc_gpio_hold_dis(pins[i]);
-        rtc_gpio_deinit(pins[i]);
-        gpio_set_direction(pins[i], GPIO_MODE_INPUT);
-        gpio_pullup_en(pins[i]);
-        gpio_pulldown_dis(pins[i]);
         gpio_wakeup_disable(pins[i]);
         gpio_set_intr_type(pins[i], GPIO_INTR_ANYEDGE);
         gpio_intr_enable(pins[i]);
@@ -389,6 +382,8 @@ static void pwr_on_exit_off(const char *reason, uint8_t target_b) {
     diag_rtc_trace(20);
     uint32_t causes = esp_sleep_get_wakeup_causes();
     diag_record_wakeup_causes(causes);
+    diag_ram_log("WAKE_LVL b5=%d b7=%d b16=%d",
+                 gpio_get_level(BTN_5_PIN), gpio_get_level(BTN_7_PIN), gpio_get_level(BTN_16_PIN));
     disarm_button_light_sleep_wakeup();
     diag_cli_resume();
     diag_rtc_trace(21);
