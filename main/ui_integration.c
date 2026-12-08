@@ -936,27 +936,30 @@ void ui_power_off_now(void) {
     s_display_sleeping = true;
     dm_flush_nvs();
     max30103_shutdown();
-    touch_cst9217_sleep();
     display_sleep_enter();
-    ble_manager_set_enabled(false);
-    if (wifi_manager_is_initialized()) {
-        wifi_manager_deinit();
-    }
     gpio_set_level(GPIO_NUM_41, 0);
     gpio_set_level(GPIO_NUM_38, 0);
+    gpio_intr_disable(GPIO_NUM_5);
+    gpio_intr_disable(GPIO_NUM_7);
+    gpio_intr_disable(GPIO_NUM_16);
 
-    // Wait for BTN_7 (GPIO 7) release so ext0 LOW-level wakeup does not fire immediately
-    for (int i = 0; i < 250 && gpio_get_level(GPIO_NUM_7) == 0; i++) {
+    // Wait up to 2s for BTN_7 (GPIO 7) release (keeps well under 5s Task WDT)
+    for (int i = 0; i < 100 && gpio_get_level(GPIO_NUM_7) == 0; i++) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    vTaskDelay(pdMS_TO_TICKS(150));
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    printf("[PWR] Entering DEEP SLEEP (wake: BTN_7 GPIO7 LOW)...\n");
+    fflush(stdout);
+    vTaskDelay(pdMS_TO_TICKS(30));
 
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
     rtc_gpio_init(GPIO_NUM_7);
     rtc_gpio_set_direction(GPIO_NUM_7, RTC_GPIO_MODE_INPUT_ONLY);
     rtc_gpio_pullup_en(GPIO_NUM_7);
     rtc_gpio_pulldown_dis(GPIO_NUM_7);
-    esp_sleep_enable_ext0_wakeup(GPIO_NUM_7, 0);
+    esp_sleep_enable_ext1_wakeup_io((1ULL << GPIO_NUM_7), ESP_EXT1_WAKEUP_ANY_LOW);
     esp_deep_sleep_start();
 }
 

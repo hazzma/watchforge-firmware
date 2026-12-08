@@ -2,6 +2,7 @@
 #include "pwr_manager.h"
 #include "ble_manager.h"
 #include "wifi_manager.h"
+#include "ui_integration.h"
 #include "data_model.h"
 #include "app_clock.h"
 #include "app_util.h"
@@ -670,6 +671,11 @@ static void process_command(char *line) {
         wifi_manager_deinit();
         printf("[WIFI] Deinitialized\n");
         fflush(stdout);
+    } else if (strcmp(line, "deepsleep") == 0) {
+        printf("[CLI] Entering deep sleep now (wake with BTN_7 GPIO7)...\n");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(50));
+        ui_power_off_now();
     } else if (strcmp(line, "ramlog") == 0) {
         diag_ram_log_dump();
     } else if (strcmp(line, "help") == 0) {

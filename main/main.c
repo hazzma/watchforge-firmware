@@ -198,11 +198,15 @@ static void IRAM_ATTR btn_gpio_isr_handler(void *arg) {
 static esp_err_t IRAM_ATTR pm_light_sleep_exit_cb(int64_t sleep_time_us, void *arg) {
     (void)sleep_time_us;
     (void)arg;
-    uint32_t causes = esp_sleep_get_wakeup_causes();
-    if ((causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) && pwr_state_get() == PWR_STATE_OFF) {
-        BaseType_t hpw = pdFALSE;
-        if (s_evt_task_handle) {
-            xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits, &hpw);
+    if (pwr_state_get() == PWR_STATE_OFF) {
+        uint32_t causes = esp_sleep_get_wakeup_causes();
+        if ((causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) ||
+            gpio_get_level(BTN_5_PIN) == 0 ||
+            gpio_get_level(BTN_7_PIN) == 0 ||
+            gpio_get_level(BTN_16_PIN) == 0) {
+            if (s_evt_task_handle) {
+                xTaskNotify(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits);
+            }
         }
     }
     return ESP_OK;
@@ -266,8 +270,9 @@ static void arm_button_light_sleep_wakeup(void) {
     const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
     for (int i = 0; i < 3; i++) {
         gpio_sleep_sel_dis(pins[i]);
+        gpio_pullup_en(pins[i]);
+        gpio_pulldown_dis(pins[i]);
         gpio_wakeup_enable(pins[i], GPIO_INTR_LOW_LEVEL);
-        gpio_intr_enable(pins[i]);
     }
     esp_sleep_enable_gpio_wakeup();
 }
@@ -656,6 +661,15 @@ void app_main(void) {
     max17048_init();
     lsm6dso_init();
     shutdown_idle_peripherals();
+    {
+        uint32_t boot_causes = esp_sleep_get_wakeup_causes();
+        diag_ram_log("BOOT wakeup_causes=0x%08lX", (unsigned long)boot_causes);
+        printf("[BOOT] wakeup_causes=0x%08lX\n", (unsigned long)boot_causes);
+        // Tactile boot feedback (confirms wake from deep sleep even with broken LCD)
+        gpio_set_level(VIBRATOR_PIN, 1);
+        vTaskDelay(pdMS_TO_TICKS(80));
+        gpio_set_level(VIBRATOR_PIN, 0);
+    }
 
     // 8. UI & Display + Fallback RTC
     restore_rtc_nvs();
