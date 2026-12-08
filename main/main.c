@@ -200,13 +200,10 @@ static esp_err_t IRAM_ATTR pm_light_sleep_exit_cb(int64_t sleep_time_us, void *a
     (void)arg;
     if (pwr_state_get() == PWR_STATE_OFF) {
         uint32_t causes = esp_sleep_get_wakeup_causes();
-        if ((causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) ||
-            gpio_get_level(BTN_5_PIN) == 0 ||
-            gpio_get_level(BTN_7_PIN) == 0 ||
-            gpio_get_level(BTN_16_PIN) == 0) {
-            BaseType_t hpw = pdFALSE;
+        // EXT1 routes pads to RTC mux, so digital gpio_get_level is unreliable here: trust the cause bits.
+        if (causes & (BIT(ESP_SLEEP_WAKEUP_EXT1) | BIT(ESP_SLEEP_WAKEUP_GPIO))) {
             if (s_evt_task_handle) {
-                xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits, &hpw);
+                xTaskNotify(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits);
             }
         }
     }
@@ -269,21 +266,34 @@ static void arm_button_light_sleep_wakeup(void) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
+    uint64_t ext1_mask = 0;
     for (int i = 0; i < 3; i++) {
         gpio_intr_disable(pins[i]);
         gpio_sleep_sel_dis(pins[i]);
         gpio_pullup_en(pins[i]);
         gpio_pulldown_dis(pins[i]);
         gpio_wakeup_enable(pins[i], GPIO_INTR_LOW_LEVEL);
-        gpio_intr_enable(pins[i]);
+        ext1_mask |= (1ULL << pins[i]);
     }
     esp_sleep_enable_gpio_wakeup();
+    // EXT1 (RTC controller, level LOW) is the same proven path that wakes from deep sleep on GPIO7;
+    // use it for light sleep too so wake never depends on the digital GPIO interrupt matrix.
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+    esp_sleep_enable_ext1_wakeup_io(ext1_mask, ESP_EXT1_WAKEUP_ANY_LOW);
 }
 
 static void disarm_button_light_sleep_wakeup(void) {
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_AUTO);
     const gpio_num_t pins[3] = {BTN_5_PIN, BTN_7_PIN, BTN_16_PIN};
     for (int i = 0; i < 3; i++) {
+        // EXT1 prepare muxed the pad to RTC; hand it back to the digital GPIO matrix
+        rtc_gpio_hold_dis(pins[i]);
+        rtc_gpio_deinit(pins[i]);
+        gpio_set_direction(pins[i], GPIO_MODE_INPUT);
+        gpio_pullup_en(pins[i]);
+        gpio_pulldown_dis(pins[i]);
         gpio_wakeup_disable(pins[i]);
         gpio_set_intr_type(pins[i], GPIO_INTR_ANYEDGE);
         gpio_intr_enable(pins[i]);
