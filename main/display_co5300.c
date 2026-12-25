@@ -120,10 +120,11 @@ void display_wait_flush_done(void) {
     // Drain all queued transactions from the SPI driver to guarantee hardware queue is 100% idle
     while (s_in_flight_chunks > 0) {
         spi_transaction_t *r_trans = NULL;
-        esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, portMAX_DELAY);
+        esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, pdMS_TO_TICKS(50));
         if (err == ESP_OK) {
             s_in_flight_chunks--;
         } else {
+            s_in_flight_chunks = 0;
             break;
         }
     }
@@ -204,6 +205,7 @@ void display_sleep_enter(void) {
     if (!spi_dev || s_display_sleeping) return;
     s_display_sleeping = true;
     display_wait_flush_done();
+    gpio_set_level(LCD_CS_PIN, 1);
     write_cmd_data8(0x51, 0x00); // Brightness 0 first
     write_cmd(0x28);             // Display OFF
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -214,6 +216,11 @@ void display_sleep_enter(void) {
 
 void display_wake_prepare(void) {
     if (!spi_dev) return;
+    gpio_hold_dis(LCD_EN_PIN);
+    gpio_set_level(LCD_EN_PIN, 1);
+    gpio_hold_en(LCD_EN_PIN);
+    display_wait_flush_done();
+    CS_HIGH();
     write_cmd(0x11); // Sleep OUT (CO5300 datasheet: 120ms)
     vTaskDelay(pdMS_TO_TICKS(120));
     write_cmd_data8(0xFE, 0x00);
@@ -230,9 +237,13 @@ void display_wake_prepare(void) {
 
 void display_wake_display_on(uint8_t target_brightness) {
     if (!spi_dev) return;
+    if (target_brightness < 25) target_brightness = 210;
+    display_wait_flush_done();
+    CS_HIGH();
     s_saved_brightness = target_brightness;
+    s_pending_brightness = target_brightness;
     write_cmd(0x29); // Display ON after Frame 1 is already in GRAM
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(20));
     for (int step = 1; step <= 4; step++) {
         uint8_t b = (uint8_t)((target_brightness * step) / 4);
         write_cmd_data8(0x51, b);
@@ -243,7 +254,7 @@ void display_wake_display_on(uint8_t target_brightness) {
 void display_set_brightness_immediate(uint8_t level) {
     if (!spi_dev || s_display_sleeping) return;
     s_saved_brightness = level;
-    write_cmd_data8(0x51, level);
+    s_pending_brightness = level;
 }
 
 void display_sleep_exit(void) {

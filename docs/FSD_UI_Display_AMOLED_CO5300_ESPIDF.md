@@ -45,7 +45,8 @@ Render the developer's custom UI library onto the CO5300AF-51 AMOLED panel (410x
 | LCD QSPI | SIO2 (D2) | 14 | Native FSPIWP |
 | LCD QSPI | SIO3 (D3) | 9 | Native FSPIHD |
 | LCD Power | OLED_EN | 8 | Active HIGH - enables power rail to AMOLED panel |
-| LCD + Touch | RST (shared) | 3 | Strapping pin - pulsed during boot sequence only |
+| LCD + Touch | RST (shared) | 3 | Shared reset (CO5300 & CST9217) — pulsed on boot & light-sleep wake (`gpio_sleep_sel_dis`, NO `gpio_hold_en`) |
+| LCD V-Sync | TE | 21 | Hardware Tearing Effect 60Hz V-Blank rising-edge interrupt (`0x35` Mode 0) |
 | Touch / I2C | SDA | 48 | Hardware I2C SDA (PCB test validated) |
 | Touch / I2C | SCL | 47 | Hardware I2C SCL (PCB test validated) |
 | Touch | INT | 4 | Active LOW touch interrupt (Driven HIGH during boot RST) |
@@ -114,6 +115,8 @@ Render the developer's custom UI library onto the CO5300AF-51 AMOLED panel (410x
 5. **No Serial Blocking:** Strictly remove all `printf` calls from high-frequency touch and render loops.
 6. **Charge Control Default:** Keep GPIO 42 HIGH at boot to enable default battery charging.
 7. **USB Sensing Without Divider:** Use periodic micro-pulse probing on GPIO 42 when charge cut-off is active.
+8. **Shared Reset Recovery (`>= 120 ms`):** Always wait `150 ms` after pulsing shared `LCD_RST_PIN` (`GPIO 3`) HIGH before sending CO5300 SPI (`0x11`) or CST9217 I2C commands; never enable `gpio_hold_en(GPIO 3)`.
+9. **SPI2 DMA Idle Before Display Commands:** Always drain async QSPI DMA (`display_wait_flush_done()`) and keep `lvgl_task` (Core 1) parked until `display_wake_display_on()` (`0x29`/`0x51`) completes; route DIM brightness updates through `s_pending_brightness`.
 
 ---
 
@@ -218,3 +221,65 @@ Untuk membedakan apakah kabel USB masih dicolok atau sudah dicabut saat pengisia
 - **Register Display:** Perintah `0x35` diaktifkan pada controller CO5300 (`write_cmd_data8(0x35, 0x00)`) untuk mengaktifkan pulsa sinyal V-Blanking 60Hz.
 - **Sinkronisasi Render:** Flush callback LVGL (`my_disp_flush`) menunggu sinyal semafor TE sebelum memulai pengiriman slice pertama (`y1 == 0`).
 - **Hasil:** Menghilangkan fenomena screen tearing dan desinkronisasi bagian atas/bawah pada kartu widget saat animasi transisi atau gesture geser cepat.
+
+---
+
+## 10. Low-Power Sleep & Display/Touch Wakeup Architecture
+
+### 10.1 Light Sleep & Wakeup Sources
+- **CPU Power Management (`CONFIG_PM_ENABLE=y`, `CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y`):** Saat layar masuk `PWR_STATE_OFF`, `pwr_manager` melepas PM lock aktif agar ESP32-S3 masuk Light Sleep otomatis (ketika USB tidak menahan `NO_LIGHT_SLEEP`).
+- **Button Wakeup (`BTN_5`, `BTN_7`, `BTN_16`):** Menggunakan pure digital `gpio_wakeup_enable(pin, GPIO_INTR_LOW_LEVEL)` + `gpio_intr_enable(pin)` + `esp_sleep_enable_gpio_wakeup()` (tanpa `EXT1` di light sleep agar internal pull-up digital tetap aktif). Callback IRAM `pm_light_sleep_exit_cb()` membaca level tombol saat keluar sleep, dan guard **800 ms** (`s_last_wake_ms`) mencegah bounce `BTN_7` langsung memicu `OFF` kembali.
+- **Deep Sleep Power-Off (`ui_power_off_now`):** Menunggu `BTN_7` dilepas (maks. 2 detik), menonaktifkan sumber wakeup lain, mengaktifkan `ESP_PD_DOMAIN_RTC_PERIPH`, lalu `esp_sleep_enable_ext1_wakeup_io((1ULL << GPIO_NUM_7), ESP_EXT1_WAKEUP_ANY_LOW)`.
+- **GPIO Sleep Retention:** `gpio_sleep_sel_dis()` diterapkan pada `LCD_EN_PIN (8)`, `LCD_RST_PIN (3)`, `LCD_CS_PIN (10)`, `CHRG_EN_PIN (42)`, `CHRG_STAT_PIN (1)`, dan `BATT_INT_PIN (2)`. `gpio_hold_en()` hanya dipasang pada `LCD_EN_PIN (8)` — **dilarang** pada `LCD_RST_PIN (3)` agar reset pulse tetap bisa dikirim saat bangun.
+
+### 10.2 Sequential Wake Sequence (`pwr_on_exit_off`)
+Untuk mencegah panel AMOLED tetap hitam (*blackout*) maupun error I2C touch (`ESP_ERR_INVALID_RESPONSE`) saat bangun dari `PWR_STATE_OFF` / Light Sleep, urutan wake dijalankan secara sekuensial dengan `lvgl_task` (Core 1) terparkir:
+
+1. **Shared Hardware Reset & Recovery (`touch_cst9217_wake_rst_begin`):**
+   - Lepas hold `GPIO 3`, tahan `TOUCH_INT_PIN (GPIO 4)` = **HIGH** (mode normal CST9217, bukan bootloader).
+   - Pulse `LCD_RST_PIN (GPIO 3)` **LOW 30 ms -> HIGH**, lalu tunggu **150 ms** agar CO5300 memenuhi spesifikasi reset recovery (`tRT >= 120 ms`) dan CST9217 selesai boot.
+2. **Touch Re-Arm (`touch_cst9217_wake_rst_finish`):**
+   - Kembalikan `GPIO 4` ke `GPIO_MODE_INPUT` dengan internal pull-up, tunggu 20 ms, lalu kirim command mode `0xD101 = 0x01` (retry hingga 3x dengan jeda 20 ms).
+3. **Display Sleep-OUT & Config (`display_wake_prepare`):**
+   - Pastikan `LCD_EN_PIN = 1`, `display_wait_flush_done()`, dan `CS_HIGH()`.
+   - Kirim `0x11` (Sleep OUT + delay 120 ms), lalu `0xFE(0x00)`, `0xC4(0x80)` (Quad SPI), `0x3A(0x55)` (RGB565), `0x53(0x20)`, `0x63(0xFF)`, `0x51(0x00)`, `0x58(0x00)`, `0x35(0x00)` (TE 60Hz), dan `gpio_intr_enable(LCD_TE_PIN)`.
+4. **Frame 1 Render + DMA Drain (`ui_resume_and_render_first_frame`):**
+   - Render Frame 1 ke GRAM via `lv_refr_now(NULL)` di bawah `lvgl_mutex` dan tunggu `display_wait_flush_done()` (dengan timeout 50 ms per chunk) hingga bus `SPI2_HOST` 100% idle. Core 1 `lvgl_task` belum di-unpark.
+5. **Display ON & VSYNC Verification (`display_wake_display_on` + `display_wait_te`):**
+   - Clamp brightness minimum wake (`>= 25`), pastikan `CS_HIGH()`, kirim `0x29` (Display ON + delay 20 ms), lalu ramp brightness `0x51`.
+   - Verifikasi pulsa `LCD_TE_PIN (GPIO 21)` via `display_wait_te(40)` (`TE_60Hz=1`), kemudian panggil `ui_unpark_lvgl_task()` untuk melanjutkan loop LVGL 60 FPS di Core 1.
+
+### 10.3 Hardware Verification Summary (`COM24`)
+- **CLI `off` -> `on`:** `[DISP] Wake ON b=252 TE_60Hz=1`, touch merespons normal (`TOUCH_INT=1`) tanpa `ESP_ERR_INVALID_RESPONSE`.
+- **Real Light Sleep (`sleep_test 3` & `BTN_7` wake):** `light_sleep_counts:26`, `light_sleep_reject_counts:0`, `[DISP] Wake ON b=252 TE_60Hz=1` tercatat pada bangun via tombol (`reason=btn`) maupun timer (`reason=sleep_test`), serta `rtctrace` lengkap `stage=10..15` -> `stage=20..25`.
+
+---
+
+## 9. Pembaruan UX, Media, Charging, RTW, & Direct Reply (WP-1 s/d WP-6)
+
+### 9.1 Navigasi Edge Gesture Gaya Android (`main/ui/ui_gesture.c/.h`)
+- **Left-Edge Back (`x=0..28, y=24..474`):** Aktif saat aplikasi terbuka (`ui_apps_is_open()`). Swipe ke kanan (`dx >= 70 px`, `|dy| < 60 px`) memicu haptic 15 ms (non-blocking `esp_timer`) dan memanggil `ui_apps_go_back()` disertai indikator pil visual.
+- **Bottom-Edge Home (`x=28..382, y=474..502`):** Aktif saat aplikasi terbuka atau berada di tile selain Home (`!ui_is_on_home()`). Swipe ke atas (`dy <= -70 px`, `|dx| < 60 px`) memicu haptic 15 ms dan kembali ke Watchface Home (`ui_apps_close_to_home()` / `ui_return_home_screen()`).
+- Strip gesture otomatis disembunyikan saat `s_display_sleeping == true` maupun saat berada di Home agar tidak mengganggu swipe antar-tile.
+
+### 9.2 Notifikasi Scrollable & Direct Reply WhatsApp (`main/ui/ui_notif.c/.h`, `main/ui/ui_reply.c/.h`)
+- Kapasitas ring buffer notifikasi dinaikkan (`DM_NOTIF_MAX = 20`) dengan field `id` dan `can_reply`.
+- Panel notifikasi `tile_notif (1,0)` menampilkan list flex vertikal scrollable (dengan `pad_bottom = 44 px` agar aman dari strip Home) dan tombol `CLEAR ALL`. Rebuild hanya terjadi saat `dm_notif_generation()` berubah.
+- Pada `notif_detail`, jika `can_reply == true`, tombol `REPLY` membuka **Fase 1 Quick Reply Presets** (`OK`, `Otw`, `Nanti ya`, `Sebentar`, `Thanks`) dan tombol `KEYBOARD` untuk **Fase 2 On-Watch LVGL Keyboard** (`lv_textarea` maks 80 karakter + `lv_keyboard`).
+
+### 9.3 Music Widget (`w4`) & Timeline (`main/ui/ui_music.c/.h`)
+- Widget `w4` pada `tile_widgets (2,1)` dan layar `music_player` berbagi modul `ui_music` dengan tombol interaktif (`PREV`, `PLAY_PAUSE`, `NEXT`, `STOP`), progress bar `0..1000`, label `m:ss`, dan timer interpolasi 1 Hz selama `playing == true`.
+
+### 9.4 Protokol BLE v2 (`0xFFE3` Write / `0xFFE1` Notify)
+- **Phone -> Watch (`0xFFE3`, buffer 256 byte):**
+  - `MEDIA|<title>|<artist>|<play(0/1)>|<pos_s>|<dur_s>` (kompatibel mundur dengan format 4-field).
+  - `NTF|<id>|<app>|<title>|<body>|<can_reply(0/1)>`
+  - `NTFX|<id>` (sinkronisasi hapus notifikasi saat di-dismiss di HP).
+  - `REPLYOK|<id>` / `REPLYFAIL|<id>` (status pengiriman balasan ke Watch).
+- **Watch -> Phone (`0xFFE1`):**
+  - `REPLY|<id>|<text>` (dieksekusi oleh `ReplyManager.kt` via `RemoteInput` + `PendingIntent` di `WatchCompanion-Android`).
+
+### 9.5 Charging Detection (`power_is_charging_eval`) & Raise-to-Wake (`lsm6dso`)
+- **Charging (`max17048_read_crate` reg `0x16`):** Menggabungkan `CHRG_STAT (GPIO1)`, status USB, dan `CRATE (%/hr)` dengan hysteresis debounce serta `CHRG_EN (GPIO42)` mode `GPIO_MODE_INPUT_OUTPUT`. Perintah CLI `chg` mencetak seluruh parameter charging.
+- **Raise-to-Wake:** `WAKE_UP_THS = 0x02` (`0.125g`), `WAKE_UP_DUR = 0x20` (~38 ms @ 26 Hz), Hardware Embedded Tilt (`TILT_EN = 0x10`, `EMB_FUNC_INT1/2 = 0x10`), retry clear interrupt 3x sebelum arming `GPIO15`, serta perbaikan skala akselerometer ±4g (`0.000122f` per LSB) sehingga `accel_z_g` terbaca akurat `-1.0g` saat layar menghadap pengguna. Perintah CLI `rtw` mencetak register LSM6DSO dan counter ISR/wake/reject, sedangkan `rtw pintest` menguji koneksi fisik `INT1/INT2 -> GPIO15` via `CTRL3_C.H_LACTIVE` (hasil uji PCB saat ini: `H_LACTIVE=0 -> GPIO15=0 | H_LACTIVE=1 -> GPIO15=0 | WIRED=NO`, menandakan pin `INT1/INT2` LSM6DSOTR belum terhubung secara elektrik ke `GPIO15`).
+- **Thread-Safe LVGL & Touch Interceptor:** Refresh live dari NimBLE dijadwalkan lewat `ui_request_refresh_live()` untuk dieksekusi di `lvgl_task` (Core 1) tanpa `vTaskDelay` di callback BLE, dan gesture Back/Home diproses langsung di `my_touch_read_cb()` (`ui_gesture_process_touch()`) pada zona kiri `x <= 45 px` dan bawah `y >= 452 px`.

@@ -38,11 +38,23 @@ static uint16_t s_neg_sup_timeout = 0;
 static ble_time_sync_cb_t s_time_cb = NULL;
 static ble_notif_cb_t s_notif_cb = NULL;
 static ble_call_cb_t s_call_cb = NULL;
+static ble_call_ex_cb_t s_call_ex_cb = NULL;
 static ble_wifi_prov_cb_t s_wifi_cb = NULL;
 static ble_device_scanned_cb_t s_scan_dev_cb = NULL;
 static ble_find_watch_cb_t s_find_watch_cb = NULL;
 static ble_media_cb_t s_media_cb = NULL;
+static ble_media_ex_cb_t s_media_ex_cb = NULL;
+static ble_notif_v2_cb_t s_notif_v2_cb = NULL;
+static ble_notif_remove_cb_t s_notif_remove_cb = NULL;
+static ble_reply_result_cb_t s_reply_result_cb = NULL;
+static ble_art_line_cb_t s_art_line_cb = NULL;
+static ble_media_list_cb_t s_media_list_cb = NULL;
+static ble_media_list_ex_cb_t s_media_list_ex_cb = NULL;
+static ble_media_page_cb_t s_media_page_cb = NULL;
+static ble_playlist_list_cb_t s_playlist_list_cb = NULL;
 static ble_weather_cb_t s_weather_cb = NULL;
+static ble_vol_cb_t s_vol_cb = NULL;
+static ble_cam_state_cb_t s_cam_state_cb = NULL;
 static bool s_ble_enabled = true;
 static uint8_t s_last_telemetry[8] = {0};
 
@@ -123,17 +135,19 @@ static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
             }
             break;
 
-        case 0xFFE3: // Notification / Call Alert / Find Watch
+        case 0xFFE3: // Notification / Call Alert / Find Watch / Media / Reply
             if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
                 uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-                char str_buf[128] = {0};
-                os_mbuf_copydata(ctxt->om, 0, len < 127 ? len : 127, str_buf);
+                char str_buf[256] = {0};
+                uint16_t cpy = (len < sizeof(str_buf) - 1) ? len : (uint16_t)(sizeof(str_buf) - 1);
+                os_mbuf_copydata(ctxt->om, 0, cpy, str_buf);
+                str_buf[cpy] = '\0';
 
                 if (strncmp(str_buf, "CMD|FIND_WATCH|", 15) == 0) {
                     bool ring = (str_buf[15] == '1');
                     if (s_find_watch_cb) s_find_watch_cb(ring);
                 } else if (strncmp(str_buf, "MEDIA|", 6) == 0) {
-                    // Format: MEDIA|<title>|<artist>|<0|1>
+                    // Format: MEDIA|<title>|<artist>|<0|1>[|<pos_s>|<dur_s>]
                     char *t = str_buf + 6;
                     char *sep1 = strchr(t, '|');
                     if (sep1) {
@@ -141,17 +155,147 @@ static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
                         char *a = sep1 + 1;
                         char *sep2 = strchr(a, '|');
                         bool playing = false;
+                        uint32_t pos_s = 0;
+                        uint32_t dur_s = 0;
                         if (sep2) {
                             *sep2 = '\0';
-                            playing = (*(sep2 + 1) == '1');
+                            char *p = sep2 + 1;
+                            playing = (*p == '1');
+                            char *sep3 = strchr(p, '|');
+                            if (sep3) {
+                                *sep3 = '\0';
+                                char *pos_str = sep3 + 1;
+                                char *sep4 = strchr(pos_str, '|');
+                                if (sep4) {
+                                    *sep4 = '\0';
+                                    pos_s = (uint32_t)strtoul(pos_str, NULL, 10);
+                                    dur_s = (uint32_t)strtoul(sep4 + 1, NULL, 10);
+                                } else {
+                                    pos_s = (uint32_t)strtoul(pos_str, NULL, 10);
+                                }
+                            }
                         }
-                        if (s_media_cb) s_media_cb(t, a, playing);
+                        if (s_media_ex_cb) {
+                            s_media_ex_cb(t, a, playing, pos_s, dur_s);
+                        } else if (s_media_cb) {
+                            s_media_cb(t, a, playing);
+                        }
                     }
+                } else if (strncmp(str_buf, "NTF|", 4) == 0) {
+                    // Format: NTF|<id>|<app>|<title>|<body>|<reply(0/1)>
+                    char *p_id = str_buf + 4;
+                    char *s1 = strchr(p_id, '|');
+                    char *s2 = s1 ? strchr(s1 + 1, '|') : NULL;
+                    char *s3 = s2 ? strchr(s2 + 1, '|') : NULL;
+                    char *s4 = s3 ? strchr(s3 + 1, '|') : NULL;
+                    if (s1 && s2 && s3 && s4) {
+                        *s1 = '\0';
+                        *s2 = '\0';
+                        *s3 = '\0';
+                        *s4 = '\0';
+                        uint32_t id = (uint32_t)strtoul(p_id, NULL, 10);
+                        const char *app = s1 + 1;
+                        const char *title = s2 + 1;
+                        const char *body = s3 + 1;
+                        bool can_reply = (*(s4 + 1) == '1');
+                        if (s_notif_v2_cb) {
+                            s_notif_v2_cb(id, app, title, body, can_reply);
+                        } else if (s_notif_cb) {
+                            s_notif_cb(title, body);
+                        }
+                    }
+                } else if (strncmp(str_buf, "NTFX|", 5) == 0) {
+                    uint32_t id = (uint32_t)strtoul(str_buf + 5, NULL, 10);
+                    if (s_notif_remove_cb) s_notif_remove_cb(id);
+                } else if (strncmp(str_buf, "REPLYOK|", 8) == 0) {
+                    uint32_t id = (uint32_t)strtoul(str_buf + 8, NULL, 10);
+                    if (s_reply_result_cb) s_reply_result_cb(id, true);
+                } else if (strncmp(str_buf, "REPLYFAIL|", 10) == 0) {
+                    uint32_t id = (uint32_t)strtoul(str_buf + 10, NULL, 10);
+                    if (s_reply_result_cb) s_reply_result_cb(id, false);
+                } else if (strncmp(str_buf, "ART_START|", 10) == 0 ||
+                           strncmp(str_buf, "ART_CHUNK|", 10) == 0 ||
+                           strcmp(str_buf, "ART_END") == 0) {
+                    if (s_art_line_cb) s_art_line_cb(str_buf);
+                } else if (strncmp(str_buf, "MEDIA_PL_LIST|", 14) == 0) {
+                    // Format: MEDIA_PL_LIST|<total>|<idx>|<playlistId>|<title>|<trackCount>
+                    char *p_tot = str_buf + 14;
+                    char *s1 = strchr(p_tot, '|');
+                    char *s2 = s1 ? strchr(s1 + 1, '|') : NULL;
+                    char *s3 = s2 ? strchr(s2 + 1, '|') : NULL;
+                    char *s4 = s3 ? strchr(s3 + 1, '|') : NULL;
+                    if (s1 && s2 && s3 && s4) {
+                        *s1 = '\0'; *s2 = '\0'; *s3 = '\0'; *s4 = '\0';
+                        uint8_t total = (uint8_t)atoi(p_tot);
+                        uint8_t idx = (uint8_t)atoi(s1 + 1);
+                        if (s_playlist_list_cb) s_playlist_list_cb(total, idx, s2 + 1, s3 + 1, s4 + 1);
+                    }
+                } else if (strncmp(str_buf, "MEDIA_PAGE|", 11) == 0) {
+                    // Format: MEDIA_PAGE|<gen>|<hasPrev>|<hasMore>|<count>
+                    char *p0 = str_buf + 11;
+                    char *s1 = strchr(p0, '|');
+                    char *s2 = s1 ? strchr(s1 + 1, '|') : NULL;
+                    char *s3 = s2 ? strchr(s2 + 1, '|') : NULL;
+                    if (s1 && s2 && s3) {
+                        *s1 = '\0'; *s2 = '\0'; *s3 = '\0';
+                        uint32_t gen = (uint32_t)strtoul(p0, NULL, 10);
+                        bool has_prev = (atoi(s1 + 1) != 0);
+                        bool has_more = (atoi(s2 + 1) != 0);
+                        uint8_t count = (uint8_t)atoi(s3 + 1);
+                        if (s_media_page_cb) s_media_page_cb(gen, has_prev, has_more, count);
+                    }
+                } else if (strncmp(str_buf, "MEDIA_LIST|", 11) == 0) {
+                    // Format: MEDIA_LIST|<gen>|<total>|<idx>|<videoId>|<title>|<artist>
+                    // (also supports legacy 5-field MEDIA_LIST|<total>|<idx>|<videoId>|<title>|<artist>)
+                    char *p0 = str_buf + 11;
+                    char *s1 = strchr(p0, '|');
+                    char *s2 = s1 ? strchr(s1 + 1, '|') : NULL;
+                    char *s3 = s2 ? strchr(s2 + 1, '|') : NULL;
+                    char *s4 = s3 ? strchr(s3 + 1, '|') : NULL;
+                    char *s5 = s4 ? strchr(s4 + 1, '|') : NULL;
+                    if (s1 && s2 && s3 && s4 && s5) {
+                        *s1 = '\0'; *s2 = '\0'; *s3 = '\0'; *s4 = '\0'; *s5 = '\0';
+                        uint32_t gen = (uint32_t)strtoul(p0, NULL, 10);
+                        uint8_t total = (uint8_t)atoi(s1 + 1);
+                        uint8_t idx = (uint8_t)atoi(s2 + 1);
+                        if (s_media_list_ex_cb) s_media_list_ex_cb(gen, total, idx, s3 + 1, s4 + 1, s5 + 1);
+                        else if (s_media_list_cb) s_media_list_cb(total, idx, s3 + 1, s4 + 1, s5 + 1);
+                    } else if (s1 && s2 && s3 && s4) {
+                        *s1 = '\0'; *s2 = '\0'; *s3 = '\0'; *s4 = '\0';
+                        uint8_t total = (uint8_t)atoi(p0);
+                        uint8_t idx = (uint8_t)atoi(s1 + 1);
+                        if (s_media_list_ex_cb) s_media_list_ex_cb(0, total, idx, s2 + 1, s3 + 1, s4 + 1);
+                        else if (s_media_list_cb) s_media_list_cb(total, idx, s2 + 1, s3 + 1, s4 + 1);
+                    }
+                } else if (strncmp(str_buf, "CAM_STATE|", 10) == 0) {
+                    if (s_cam_state_cb) s_cam_state_cb(str_buf + 10);
                 } else if (strncmp(str_buf, "WX|", 3) == 0) {
                     int16_t tc = (int16_t)atoi(str_buf + 3);
                     if (s_weather_cb) s_weather_cb(tc);
+                } else if (strncmp(str_buf, "VOL|", 4) == 0) {
+                    int vp = atoi(str_buf + 4);
+                    if (vp < 0) vp = 0;
+                    if (vp > 100) vp = 100;
+                    if (s_vol_cb) s_vol_cb((uint8_t)vp);
+                } else if (strncmp(str_buf, "CALL_INCOMING|", 14) == 0) {
+                    char *app = str_buf + 14;
+                    char *sep = strchr(app, '|');
+                    const char *caller = "Unknown";
+                    if (sep) {
+                        *sep = '\0';
+                        if (*(sep + 1) != '\0') caller = sep + 1;
+                    } else {
+                        caller = (*app != '\0') ? app : "Unknown";
+                        app = "Phone";
+                    }
+                    if (s_call_ex_cb) s_call_ex_cb(app, caller, true);
+                    else if (s_call_cb) s_call_cb(caller, true);
+                } else if (strcmp(str_buf, "CALL_ENDED") == 0) {
+                    if (s_call_ex_cb) s_call_ex_cb("", "", false);
+                    else if (s_call_cb) s_call_cb("", false);
                 } else if (strncmp(str_buf, "CALL:", 5) == 0) {
-                    if (s_call_cb) s_call_cb(str_buf + 5, true);
+                    if (s_call_ex_cb) s_call_ex_cb("Phone", str_buf + 5, true);
+                    else if (s_call_cb) s_call_cb(str_buf + 5, true);
                 } else if (strncmp(str_buf, "MSG:", 4) == 0) {
                     char *sep = strchr(str_buf + 4, '|');
                     if (sep) {
@@ -161,7 +305,7 @@ static int gatt_svr_chr_access(uint16_t conn_handle, uint16_t attr_handle,
                         if (s_notif_cb) s_notif_cb("Notice", str_buf + 4);
                     }
                 } else {
-                    // Android WatchNotificationListener format: "<app>|<title>|<body>"
+                    // Legacy "<app>|<title>|<body>"
                     char *sep1 = strchr(str_buf, '|');
                     if (sep1) {
                         *sep1 = '\0';
@@ -444,6 +588,10 @@ void ble_manager_set_pairing_mode(void) {
 void ble_manager_set_screen_state(bool active) {
     s_screen_active = active;
     ble_apply_conn_params(active);
+    if (active && s_ble_enabled && s_conn_handle == BLE_HS_CONN_HANDLE_NONE && !s_fast_adv) {
+        ble_gap_adv_stop();
+        ble_advertise();
+    }
 }
 
 void ble_manager_get_conn_info(bool *connected, uint16_t *itvl_units, uint16_t *latency, uint16_t *sup_timeout_10ms) {
@@ -511,8 +659,20 @@ esp_err_t ble_manager_start_scan(uint32_t duration_ms) {
 void ble_manager_set_time_sync_cb(ble_time_sync_cb_t cb) { s_time_cb = cb; }
 void ble_manager_set_notif_cb(ble_notif_cb_t cb) { s_notif_cb = cb; }
 void ble_manager_set_call_cb(ble_call_cb_t cb) { s_call_cb = cb; }
+void ble_manager_set_call_ex_cb(ble_call_ex_cb_t cb) { s_call_ex_cb = cb; }
 void ble_manager_set_wifi_prov_cb(ble_wifi_prov_cb_t cb) { s_wifi_cb = cb; }
 void ble_manager_set_device_scanned_cb(ble_device_scanned_cb_t cb) { s_scan_dev_cb = cb; }
 void ble_manager_set_find_watch_cb(ble_find_watch_cb_t cb) { s_find_watch_cb = cb; }
 void ble_manager_set_media_cb(ble_media_cb_t cb) { s_media_cb = cb; }
+void ble_manager_set_media_ex_cb(ble_media_ex_cb_t cb) { s_media_ex_cb = cb; }
+void ble_manager_set_notif_v2_cb(ble_notif_v2_cb_t cb) { s_notif_v2_cb = cb; }
+void ble_manager_set_notif_remove_cb(ble_notif_remove_cb_t cb) { s_notif_remove_cb = cb; }
+void ble_manager_set_reply_result_cb(ble_reply_result_cb_t cb) { s_reply_result_cb = cb; }
+void ble_manager_set_art_line_cb(ble_art_line_cb_t cb) { s_art_line_cb = cb; }
+void ble_manager_set_media_list_cb(ble_media_list_cb_t cb) { s_media_list_cb = cb; }
+void ble_manager_set_media_list_ex_cb(ble_media_list_ex_cb_t cb) { s_media_list_ex_cb = cb; }
+void ble_manager_set_media_page_cb(ble_media_page_cb_t cb) { s_media_page_cb = cb; }
+void ble_manager_set_playlist_list_cb(ble_playlist_list_cb_t cb) { s_playlist_list_cb = cb; }
 void ble_manager_set_weather_cb(ble_weather_cb_t cb) { s_weather_cb = cb; }
+void ble_manager_set_vol_cb(ble_vol_cb_t cb) { s_vol_cb = cb; }
+void ble_manager_set_cam_state_cb(ble_cam_state_cb_t cb) { s_cam_state_cb = cb; }

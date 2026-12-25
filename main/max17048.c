@@ -98,6 +98,17 @@ bool max17048_read(float *voltage, float *soc) {
     return true;
 }
 
+esp_err_t max17048_read_crate(float *crate_pct_hr) {
+    if (!crate_pct_hr) return ESP_ERR_INVALID_ARG;
+    if (!max17048_detected) {
+        *crate_pct_hr = 0.0f;
+        return ESP_ERR_INVALID_STATE;
+    }
+    int16_t raw = (int16_t)read_reg16(0x16);
+    *crate_pct_hr = (float)raw * 0.208f;
+    return ESP_OK;
+}
+
 static void sort_floats5(float a[5]) {
     for (int i = 0; i < 4; i++) {
         for (int j = i + 1; j < 5; j++) {

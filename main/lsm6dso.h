@@ -15,11 +15,28 @@ typedef struct {
     float temp_c;
 } lsm6dso_data_t;
 
+typedef struct {
+    uint8_t wake_up_src;
+    uint8_t all_int_src;
+    uint8_t tap_cfg0;
+    uint8_t tap_cfg2;
+    uint8_t wake_up_ths;
+    uint8_t wake_up_dur;
+    uint8_t md1_cfg;
+    uint8_t md2_cfg;
+} lsm6dso_rtw_regs_t;
+
 esp_err_t lsm6dso_init(void);
 bool lsm6dso_read(lsm6dso_data_t *data);
 bool lsm6dso_read_steps(uint16_t *steps);
+bool lsm6dso_reset_steps(void);
 bool lsm6dso_get_info(uint8_t *who_am_i, uint8_t *ctrl1_xl, uint8_t *ctrl2_g);
 void lsm6dso_set_gyro_enabled(bool en);
+void lsm6dso_set_tilt_wake_enabled(bool en);
+bool lsm6dso_clear_tilt_int(void);
+bool lsm6dso_clear_wake_int_retry(int max_retries);
+bool lsm6dso_get_rtw_regs(lsm6dso_rtw_regs_t *out);
+bool lsm6dso_test_int_pin(int gpio_pin, int *lvl_active_high, int *lvl_active_low);
 bool lsm6dso_is_detected(void);
 uint8_t lsm6dso_get_address(void);
 

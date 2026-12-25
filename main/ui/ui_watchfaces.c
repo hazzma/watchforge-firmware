@@ -1,6 +1,7 @@
 #include "ui_watchfaces.h"
 #include "ui_helpers.h"
 #include "ui.h"
+#include "data_model.h"
 #include <stdio.h>
 #include <math.h>
 
@@ -63,7 +64,7 @@ static void build_wf_duo(lv_obj_t *parent) {
     (void)wf_duo_du_c1_6;
     lv_obj_t *wf_duo_du_c1_i_7 = ui_mk_img(parent, 234, 278, &ui_ic_steps, 0xFFFFFF, true);
     (void)wf_duo_du_c1_i_7;
-    lv_obj_t *wf_duo_du_c1_v_8 = ui_mk_label(parent, 206, 314, 88, 26, "12480", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *wf_duo_du_c1_v_8 = ui_mk_label(parent, 206, 314, 88, 26, "0", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)wf_duo_du_c1_v_8;
     s_lbl_steps = wf_duo_du_c1_v_8;
     lv_obj_t *wf_duo_du_c2_9 = ui_mk_rect(parent, 306, 266, 88, 88, 0x141416, 14, false);
@@ -99,7 +100,7 @@ static void build_wf_fill(lv_obj_t *parent) {
     s_lbl_batt = wf_fill_fl_batt_v_6;
     lv_obj_t *wf_fill_fl_sc_7 = ui_mk_label(parent, 16, 408, 200, 26, "STEPS", &ui_font_inter_sb_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)wf_fill_fl_sc_7;
-    lv_obj_t *wf_fill_fl_sv_8 = ui_mk_label(parent, 16, 436, 150, 26, "12480", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *wf_fill_fl_sv_8 = ui_mk_label(parent, 16, 436, 150, 26, "0", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)wf_fill_fl_sv_8;
     s_lbl_steps = wf_fill_fl_sv_8;
 }
@@ -124,7 +125,7 @@ static void build_wf_dots(lv_obj_t *parent) {
     s_lbl_date = wf_dots_pd_date_6;
     lv_obj_t *wf_dots_pd_sc_7 = ui_mk_label(parent, 105, 330, 200, 26, "STEPS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)wf_dots_pd_sc_7;
-    lv_obj_t *wf_dots_pd_sv_8 = ui_mk_label(parent, 105, 358, 200, 26, "12480", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    lv_obj_t *wf_dots_pd_sv_8 = ui_mk_label(parent, 105, 358, 200, 26, "0", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)wf_dots_pd_sv_8;
     s_lbl_steps = wf_dots_pd_sv_8;
     lv_obj_t *wf_dots_pd_bt_9 = ui_mk_img(parent, 191, 24, &ui_ic_bt, 0xFFFFFF, true);
@@ -163,7 +164,7 @@ static void build_wf_analog(lv_obj_t *parent) {
     s_lbl_date = wf_analog_an_dv_6;
     lv_obj_t *wf_analog_an_st_i_7 = ui_mk_img(parent, 30, 440, &ui_ic_steps, 0xFFFFFF, true);
     (void)wf_analog_an_st_i_7;
-    lv_obj_t *wf_analog_an_st_v_8 = ui_mk_label(parent, 70, 444, 100, 26, "12480", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *wf_analog_an_st_v_8 = ui_mk_label(parent, 70, 444, 100, 26, "0", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)wf_analog_an_st_v_8;
     s_lbl_steps = wf_analog_an_st_v_8;
     lv_obj_t *wf_analog_an_ba_i_9 = ui_mk_img(parent, 200, 440, &ui_ic_battery, 0xFFFFFF, true);
@@ -205,7 +206,7 @@ static void build_wf_eyes(lv_obj_t *parent) {
     s_lbl_date = wf_eyes_ey_date_10;
     lv_obj_t *wf_eyes_ey_st_i_11 = ui_mk_img(parent, 60, 364, &ui_ic_steps, 0xFFFFFF, true);
     (void)wf_eyes_ey_st_i_11;
-    lv_obj_t *wf_eyes_ey_st_v_12 = ui_mk_label(parent, 100, 368, 110, 26, "12480", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    lv_obj_t *wf_eyes_ey_st_v_12 = ui_mk_label(parent, 100, 368, 110, 26, "0", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)wf_eyes_ey_st_v_12;
     s_lbl_steps = wf_eyes_ey_st_v_12;
     lv_obj_t *wf_eyes_ey_ba_i_13 = ui_mk_img(parent, 230, 364, &ui_ic_battery, 0xFFFFFF, true);
@@ -317,6 +318,7 @@ void ui_wf_build(lv_obj_t *home_tile, uint8_t wf_idx) {
         case 6: build_wf_cmf_dot(s_wf_container); break;
         default: build_wf_duo(s_wf_container); break;
     }
+    ui_wf_update_metrics(dm_get_steps(), dm_get_hr_bpm(), (uint8_t)(dm_get_soc_pct() + 0.5f), dm_get_ble_connected());
 }
 
 uint8_t ui_wf_get_active(void) { return s_active_wf; }

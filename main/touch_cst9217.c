@@ -403,7 +403,15 @@ bool touch_read(uint16_t *x, uint16_t *y) {
     return pressed;
 }
 
-void touch_cst9217_sleep(void) {
+bool touch_cst9217_poll_once(uint16_t *x, uint16_t *y) {
+    uint16_t tx = 0, ty = 0;
+    bool pressed = touch_read_internal(&tx, &ty);
+    if (x) *x = tx;
+    if (y) *y = ty;
+    return pressed;
+}
+
+void touch_cst9217_sleep_ex(bool keep_wake_irq) {
     s_touch_paused = true;
     for (int i = 0; i < 10 && !s_touch_is_parked; i++) {
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -413,7 +421,7 @@ void touch_cst9217_sleep(void) {
         touch_pressed = false;
         xSemaphoreGive(touch_mutex);
     }
-    if (cst9217_dev_handle && i2c_bus_mutex) {
+    if (!keep_wake_irq && cst9217_dev_handle && i2c_bus_mutex) {
         if (xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
             // CST9217 Deep Sleep command: 0xD105
             uint8_t sleep_cmd[2] = {0xD1, 0x05};
@@ -423,9 +431,15 @@ void touch_cst9217_sleep(void) {
     }
 }
 
+void touch_cst9217_sleep(void) {
+    touch_cst9217_sleep_ex(false);
+}
+
 void touch_cst9217_wake_rst_begin(void) {
-    // Drive INT (GPIO 4) HIGH, pulse RST (GPIO 3) LOW 20ms -> HIGH
-    // INT stays HIGH while display_wake_prepare() runs its 120ms Sleep Out delay in parallel!
+    // Shared RST (GPIO 3) resets both CST9217 and CO5300.
+    // Drive INT (GPIO 4) HIGH, pulse RST LOW 30ms -> HIGH, then wait 150ms
+    // so both CO5300 (tRT >= 120ms) and CST9217 complete hardware reset recovery.
+    gpio_hold_dis(LCD_RST_PIN);
     gpio_config_t int_out_cfg = {
         .pin_bit_mask = (1ULL << TOUCH_INT_PIN),
         .mode = GPIO_MODE_OUTPUT,
@@ -438,8 +452,9 @@ void touch_cst9217_wake_rst_begin(void) {
     vTaskDelay(pdMS_TO_TICKS(5));
 
     gpio_set_level(LCD_RST_PIN, 0);
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(pdMS_TO_TICKS(30));
     gpio_set_level(LCD_RST_PIN, 1);
+    vTaskDelay(pdMS_TO_TICKS(150));
 }
 
 void touch_cst9217_wake_rst_finish(void) {
@@ -451,11 +466,16 @@ void touch_cst9217_wake_rst_finish(void) {
         .intr_type = GPIO_INTR_DISABLE,
     };
     gpio_config(&int_in_cfg);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(20));
 
     if (cst9217_dev_handle && i2c_bus_mutex) {
-        if (xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-            cst9217_write_reg(CST9217_REG_CMD_MODE, 0x01);
+        if (xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (cst9217_write_reg(CST9217_REG_CMD_MODE, 0x01) == ESP_OK) {
+                    break;
+                }
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
             xSemaphoreGive(i2c_bus_mutex);
         }
     }

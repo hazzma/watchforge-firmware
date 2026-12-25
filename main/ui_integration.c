@@ -5,9 +5,16 @@
 #include "wifi_manager.h"
 #include "pwr_manager.h"
 #include "ui/ui.h"
+#include "ui/ui_aod.h"
+#include "ui/ui_gesture.h"
+#include "ui/ui_music.h"
+#include "ui/ui_camera.h"
+#include "ui/ui_call.h"
+#include "ui/ui_helpers.h"
 #include "data_model.h"
 #include "ble_manager.h"
 #include "max30103.h"
+#include "lsm6dso.h"
 #include "driver/gpio.h"
 #include "lvgl.h"
 #include "esp_log.h"
@@ -44,6 +51,35 @@ static lv_obj_t *fps_label = NULL;
 static esp_timer_handle_t s_tick_timer = NULL;
 static SemaphoreHandle_t s_lvgl_wake_sem = NULL;
 static volatile bool s_lvgl_parked = false;
+static volatile bool s_refresh_live_pending = false;
+static volatile bool s_music_refresh_pending = false;
+static volatile bool s_camera_refresh_pending = false;
+static volatile bool s_home_pending = false;
+static volatile bool s_call_popup_pending = false;
+static volatile bool s_call_popup_show = false;
+static char s_call_popup_app[32] = "Phone";
+static char s_call_popup_caller[64] = "Unknown";
+
+void ui_request_refresh_live(void) {
+    s_refresh_live_pending = true;
+}
+
+void ui_request_music_refresh(void) {
+    s_music_refresh_pending = true;
+}
+
+void ui_request_camera_refresh(void) {
+    s_camera_refresh_pending = true;
+}
+
+void ui_request_call_popup(const char *app, const char *caller, bool show) {
+    if (show) {
+        snprintf(s_call_popup_app, sizeof(s_call_popup_app), "%s", (app && app[0]) ? app : "Phone");
+        snprintf(s_call_popup_caller, sizeof(s_call_popup_caller), "%s", (caller && caller[0]) ? caller : "Unknown");
+    }
+    s_call_popup_show = show;
+    s_call_popup_pending = true;
+}
 
 // Navigation tile mapping (Watch OS v2: 5-tile around Home):
 // Launcher is (0, 1), Home Watchface is (1, 1), Widgets is (2, 1)
@@ -209,6 +245,10 @@ static void my_touch_read_cb(lv_indev_drv_t *indev_drv, lv_indev_data_t *data) {
     bool pressed = touch_read(&tx, &ty);
     data->point.x = (lv_coord_t)tx;
     data->point.y = (lv_coord_t)ty;
+    if (ui_gesture_process_touch(pressed, (lv_coord_t)tx, (lv_coord_t)ty)) {
+        data->state = LV_INDEV_STATE_REL;
+        return;
+    }
     data->state = pressed ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
 
     static bool s_was_pressed = false;
@@ -495,11 +535,7 @@ static void lvgl_display_task(void *pvParameters) {
     int64_t last_swipe_anim_time = 0;
     int current_tile_test = 1;
 
-    // Hide fps_label during idle benchmark to prevent observer effect!
-    // fps_label visible for live performance feedback
-    if (fps_label) {
-        lv_obj_clear_flag(fps_label, LV_OBJ_FLAG_HIDDEN);
-    }
+    // FPS overlay disabled for clean watch UI
 
     while (1) {
         if (!lvgl_ready || s_display_sleeping) {
@@ -514,6 +550,31 @@ static void lvgl_display_task(void *pvParameters) {
         }
 
         if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            if (s_refresh_live_pending) {
+                s_refresh_live_pending = false;
+                ui_core_refresh_live();
+            }
+            if (s_music_refresh_pending) {
+                s_music_refresh_pending = false;
+                ui_music_refresh_all();
+            }
+            if (s_camera_refresh_pending) {
+                s_camera_refresh_pending = false;
+                ui_camera_refresh();
+            }
+            if (s_home_pending) {
+                s_home_pending = false;
+                cur_h_tile_idx = 1;
+                ui_apps_close_to_home();
+            }
+            if (s_call_popup_pending) {
+                s_call_popup_pending = false;
+                if (s_call_popup_show) {
+                    ui_call_show(s_call_popup_app, s_call_popup_caller);
+                } else {
+                    ui_call_hide();
+                }
+            }
             int64_t t0 = esp_timer_get_time();
             uint32_t delay_ms = lv_timer_handler();
             int64_t t1 = esp_timer_get_time();
@@ -746,6 +807,7 @@ void ui_integration_init(void) {
 
     // 6. Initialize Watch OS v2 UI (6 Watchfaces + 5-Tile Core + Lazy Sub-Apps)
     ui_init();
+    ui_aod_init();
 
     // 7. Bind Control Center Brightness Slider (ui_cc_bright_slider)
     if (ui_cc_bright_slider) {
@@ -755,22 +817,8 @@ void ui_integration_init(void) {
         display_set_brightness(210); // Initial 80% brightness
     }
 
-    // 9. Create Floating FPS Counter on top layer
-    lv_obj_t *top_layer = lv_layer_top();
-    if (top_layer) {
-        fps_label = lv_label_create(top_layer);
-        lv_obj_clear_flag(fps_label, LV_OBJ_FLAG_CLICKABLE); // Non-clickable
-        lv_label_set_text(fps_label, "-- FPS");
-        lv_obj_set_style_text_color(fps_label, lv_color_hex(0x000000), LV_PART_MAIN);
-        lv_obj_set_style_text_font(fps_label, &lv_font_montserrat_14, LV_PART_MAIN);
-        lv_obj_set_style_text_align(fps_label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(fps_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(fps_label, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_radius(fps_label, 12, LV_PART_MAIN);
-        lv_obj_set_style_pad_hor(fps_label, 14, LV_PART_MAIN);
-        lv_obj_set_style_pad_ver(fps_label, 4, LV_PART_MAIN);
-        lv_obj_align(fps_label, LV_ALIGN_BOTTOM_MID, 0, -8);
-    }
+    // 9. Floating FPS Counter removed for clean production UI
+    (void)fps_label;
 
     // 10. Unused legacy handler silencers
     (void)abt_reboot_event_cb;
@@ -883,6 +931,7 @@ bool ui_is_on_home(void) {
 void ui_suspend_for_sleep(void) {
     if (!lvgl_ready) return;
     if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        ui_gesture_set_enabled(false);
         lv_anim_del_all();
         lv_timer_enable(false);
         s_display_sleeping = true;
@@ -896,6 +945,13 @@ void ui_suspend_for_sleep(void) {
     for (int i = 0; i < 20 && !s_lvgl_parked; i++) {
         vTaskDelay(pdMS_TO_TICKS(5));
     }
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (s_has_in_flight_slice) {
+            display_wait_flush_done();
+            s_has_in_flight_slice = false;
+        }
+        xSemaphoreGive(lvgl_mutex);
+    }
 }
 
 void ui_resume_and_render_first_frame(void) {
@@ -906,14 +962,64 @@ void ui_resume_and_render_first_frame(void) {
     if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_display_sleeping = false;
         lv_timer_enable(true);
+        ui_gesture_set_enabled(true);
         lv_obj_invalidate(lv_scr_act());
         lv_refr_now(NULL); // Render Frame 1 to GRAM BEFORE Display ON
+        if (s_has_in_flight_slice) {
+            display_wait_flush_done();
+            s_has_in_flight_slice = false;
+        }
         xSemaphoreGive(lvgl_mutex);
     } else {
         s_display_sleeping = false;
     }
+}
+
+void ui_unpark_lvgl_task(void) {
     if (s_lvgl_wake_sem) {
         xSemaphoreGive(s_lvgl_wake_sem);
+    }
+}
+
+void ui_aod_enter_and_render(uint8_t hour, uint8_t min, const char *date_str, uint8_t soc_pct, uint8_t hw_bright) {
+    if (!lvgl_ready) return;
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        display_set_brightness(hw_bright);
+        ui_aod_show(hour, min, date_str, soc_pct, true);
+        s_display_sleeping = false;
+        lv_refr_now(NULL);
+        if (s_has_in_flight_slice) {
+            display_wait_flush_done();
+            s_has_in_flight_slice = false;
+        }
+        display_apply_pending_brightness();
+        s_display_sleeping = true;
+        xSemaphoreGive(lvgl_mutex);
+    }
+}
+
+void ui_aod_render_tick(uint8_t hour, uint8_t min, const char *date_str, uint8_t soc_pct, bool advance_shift, uint8_t hw_bright) {
+    if (!lvgl_ready) return;
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        display_set_brightness(hw_bright);
+        ui_aod_update(hour, min, date_str, soc_pct, advance_shift);
+        s_display_sleeping = false;
+        lv_refr_now(NULL);
+        if (s_has_in_flight_slice) {
+            display_wait_flush_done();
+            s_has_in_flight_slice = false;
+        }
+        display_apply_pending_brightness();
+        s_display_sleeping = true;
+        xSemaphoreGive(lvgl_mutex);
+    }
+}
+
+void ui_aod_exit(void) {
+    if (!lvgl_ready) return;
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        ui_aod_hide();
+        xSemaphoreGive(lvgl_mutex);
     }
 }
 
@@ -933,20 +1039,34 @@ void ui_open_power_confirm(void) {
 }
 
 void ui_power_off_now(void) {
-    s_display_sleeping = true;
+    main_persist_rtc_now();
     dm_flush_nvs();
+
+    // Wait up to 2s for BTN_7 (GPIO 7) release BEFORE shutting down display/touch
+    for (int i = 0; i < 100 && gpio_get_level(GPIO_NUM_7) == 0; i++) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (gpio_get_level(GPIO_NUM_7) == 0) {
+        printf("[PWR] BTN_7 stuck LOW! Aborting deep sleep to prevent wake loop.\n");
+        fflush(stdout);
+        ui_apps_close_to_home();
+        return;
+    }
+
+    s_display_sleeping = true;
     max30103_shutdown();
+    touch_cst9217_sleep();
+    lsm6dso_set_tilt_wake_enabled(false);
+    lsm6dso_clear_tilt_int();
     display_sleep_enter();
+    gpio_hold_dis(LCD_EN_PIN);
+    gpio_set_level(LCD_EN_PIN, 0);
     gpio_set_level(GPIO_NUM_41, 0);
     gpio_set_level(GPIO_NUM_38, 0);
     gpio_intr_disable(GPIO_NUM_5);
     gpio_intr_disable(GPIO_NUM_7);
+    gpio_intr_disable(GPIO_NUM_15);
     gpio_intr_disable(GPIO_NUM_16);
-
-    // Wait up to 2s for BTN_7 (GPIO 7) release (keeps well under 5s Task WDT)
-    for (int i = 0; i < 100 && gpio_get_level(GPIO_NUM_7) == 0; i++) {
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
     vTaskDelay(pdMS_TO_TICKS(100));
 
     printf("[PWR] Entering DEEP SLEEP (wake: BTN_7 GPIO7 LOW)...\n");
@@ -965,12 +1085,7 @@ void ui_power_off_now(void) {
 
 void ui_tile_home(void) {
     if (!lvgl_ready) return;
-    if (!ui_lvgl_lock()) return;
-
-    cur_h_tile_idx = 1;
-    ui_apps_close_to_home();
-
-    ui_lvgl_unlock();
+    s_home_pending = true;
 }
 
 void ui_tile_control_center(void) {
@@ -1014,6 +1129,104 @@ void ui_tile_prev(void) {
     cur_h_tile_idx = (cur_h_tile_idx + H_TILE_COUNT - 1) % H_TILE_COUNT;
     lv_obj_set_tile_id(ui_main_tileview, h_tiles[cur_h_tile_idx].col, h_tiles[cur_h_tile_idx].row, LV_ANIM_ON);
 
+    ui_lvgl_unlock();
+}
+
+static lv_obj_t *s_vol_hud = NULL;
+static lv_obj_t *s_vol_slider = NULL;
+static lv_obj_t *s_vol_pct_lbl = NULL;
+static lv_timer_t *s_vol_hide_timer = NULL;
+
+static void vol_hide_timer_cb(lv_timer_t *t) {
+    (void)t;
+    if (s_vol_hud) lv_obj_add_flag(s_vol_hud, LV_OBJ_FLAG_HIDDEN);
+    if (s_vol_hide_timer) {
+        lv_timer_del(s_vol_hide_timer);
+        s_vol_hide_timer = NULL;
+    }
+}
+
+static void vol_hud_slider_cb(lv_event_t *e) {
+    lv_obj_t *sl = lv_event_get_target(e);
+    if (!sl) return;
+    int32_t v = lv_slider_get_value(sl);
+    if (s_vol_pct_lbl) {
+        char b[8];
+        snprintf(b, sizeof(b), "%ld%%", (long)v);
+        lv_label_set_text(s_vol_pct_lbl, b);
+    }
+    char cmd[20];
+    snprintf(cmd, sizeof(cmd), "CMD|VOL|%ld", (long)v);
+    ble_manager_send_cmd(cmd);
+    if (s_vol_hide_timer) lv_timer_reset(s_vol_hide_timer);
+}
+
+void ui_show_volume_hud(uint8_t vol_pct) {
+    if (!lvgl_ready || s_display_sleeping) return;
+    if (vol_pct > 100) vol_pct = 100;
+    if (!ui_lvgl_lock()) return;
+
+    if (!s_vol_hud) {
+        lv_obj_t *top = lv_layer_top();
+        s_vol_hud = lv_obj_create(top);
+        lv_obj_remove_style_all(s_vol_hud);
+        lv_obj_set_pos(s_vol_hud, 35, 22);
+        lv_obj_set_size(s_vol_hud, 340, 102);
+        lv_obj_set_style_bg_color(s_vol_hud, lv_color_hex(0x141416), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s_vol_hud, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_radius(s_vol_hud, 24, LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_vol_hud, 1, LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_vol_hud, lv_color_hex(0x2C2C30), LV_PART_MAIN);
+        lv_obj_clear_flag(s_vol_hud, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *ico = lv_img_create(s_vol_hud);
+        lv_img_set_src(ico, &ui_ic_play);
+        lv_obj_set_pos(ico, 18, 12);
+        lv_obj_set_style_img_recolor(ico, lv_color_hex(0xFF4F00), LV_PART_MAIN);
+        lv_obj_set_style_img_recolor_opa(ico, LV_OPA_COVER, LV_PART_MAIN);
+
+        lv_obj_t *title = lv_label_create(s_vol_hud);
+        lv_label_set_text(title, "VOLUME");
+        lv_obj_set_pos(title, 62, 16);
+        lv_obj_set_style_text_font(title, &ui_font_inter_sb_22, LV_PART_MAIN);
+        lv_obj_set_style_text_color(title, lv_color_hex(0x8E8E93), LV_PART_MAIN);
+
+        s_vol_pct_lbl = lv_label_create(s_vol_hud);
+        lv_obj_set_pos(s_vol_pct_lbl, 232, 16);
+        lv_obj_set_size(s_vol_pct_lbl, 88, 26);
+        lv_obj_set_style_text_align(s_vol_pct_lbl, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+        lv_obj_set_style_text_font(s_vol_pct_lbl, &ui_font_inter_sb_22, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_vol_pct_lbl, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+
+        s_vol_slider = lv_slider_create(s_vol_hud);
+        lv_obj_set_pos(s_vol_slider, 22, 60);
+        lv_obj_set_size(s_vol_slider, 296, 16);
+        lv_slider_set_range(s_vol_slider, 0, 100);
+        lv_obj_set_ext_click_area(s_vol_slider, 20);
+        lv_obj_set_style_bg_color(s_vol_slider, lv_color_hex(0x2C2C30), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s_vol_slider, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_radius(s_vol_slider, 8, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_vol_slider, lv_color_hex(0xFF4F00), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(s_vol_slider, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_obj_set_style_radius(s_vol_slider, 8, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(s_vol_slider, lv_color_hex(0xFFFFFF), LV_PART_KNOB);
+        lv_obj_set_style_bg_opa(s_vol_slider, LV_OPA_COVER, LV_PART_KNOB);
+        lv_obj_set_style_pad_all(s_vol_slider, 5, LV_PART_KNOB);
+        lv_obj_add_event_cb(s_vol_slider, vol_hud_slider_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%u%%", (unsigned)vol_pct);
+    if (s_vol_pct_lbl) lv_label_set_text(s_vol_pct_lbl, buf);
+    if (s_vol_slider) lv_slider_set_value(s_vol_slider, vol_pct, LV_ANIM_OFF);
+    lv_obj_clear_flag(s_vol_hud, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_vol_hud);
+
+    if (s_vol_hide_timer) {
+        lv_timer_reset(s_vol_hide_timer);
+    } else {
+        s_vol_hide_timer = lv_timer_create(vol_hide_timer_cb, 2500, NULL);
+    }
     ui_lvgl_unlock();
 }
 

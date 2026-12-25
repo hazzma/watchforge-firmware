@@ -9,8 +9,15 @@
 extern "C" {
 #endif
 
-#define DM_NOTIF_MAX   8
-#define DM_ALARM_MAX   5
+#define DM_NOTIF_MAX      20
+#define DM_ALARM_MAX      5
+#define DM_STEP_HIST_DAYS 7
+
+typedef struct {
+    uint32_t date_yyyymmdd;
+    uint32_t steps;
+    uint8_t  wday; // 0=Sun..6=Sat
+} dm_step_day_t;
 
 typedef struct {
     uint32_t id;
@@ -18,6 +25,7 @@ typedef struct {
     char title[32];
     char body[64];
     char time_str[8];
+    bool can_reply;
 } dm_notif_t;
 
 typedef struct {
@@ -34,7 +42,11 @@ void dm_dump_cli(void);
 
 // Metrics
 void dm_set_steps(uint32_t steps);
+void dm_add_steps(uint32_t delta);
 uint32_t dm_get_steps(void);
+bool dm_steps_check_rollover(uint32_t yyyymmdd, uint8_t wday);
+uint32_t dm_get_last_step_date(void);
+void dm_get_step_history(dm_step_day_t out[DM_STEP_HIST_DAYS]);
 void dm_set_steps_goal(uint32_t goal);
 uint32_t dm_get_steps_goal(void);
 void dm_set_hr_bpm(uint16_t bpm);
@@ -50,7 +62,9 @@ bool dm_get_ble_connected(void);
 void dm_set_weather(int16_t temp_c, bool valid);
 bool dm_get_weather(int16_t *temp_c);
 void dm_set_music(const char *title, const char *artist, bool playing);
+void dm_set_music_ex(const char *title, const char *artist, bool playing, uint32_t pos_s, uint32_t dur_s);
 bool dm_get_music(char *title, size_t tlen, char *artist, size_t alen, bool *playing);
+bool dm_get_music_ex(char *title, size_t tlen, char *artist, size_t alen, bool *playing, uint32_t *pos_s, uint32_t *dur_s);
 
 // Settings (NVS persisted)
 void dm_set_brightness_pct(uint8_t pct);
@@ -61,6 +75,20 @@ void dm_set_dnd_en(bool en);
 bool dm_get_dnd_en(void);
 void dm_set_raise_to_wake_en(bool en);
 bool dm_get_raise_to_wake_en(void);
+typedef enum {
+    DM_AOD_OFF   = 0,
+    DM_AOD_1MIN  = 1,
+    DM_AOD_5MIN  = 2,
+    DM_AOD_15MIN = 3,
+    DM_AOD_FULL  = 4
+} dm_aod_mode_t;
+
+void dm_set_double_tap_wake_en(bool en);
+bool dm_get_double_tap_wake_en(void);
+void dm_set_aod_mode(uint8_t mode);
+uint8_t dm_get_aod_mode(void);
+void dm_set_aod_brightness_pct(uint8_t pct);
+uint8_t dm_get_aod_brightness_pct(void);
 void dm_set_vib_en(bool en);
 bool dm_get_vib_en(void);
 void dm_set_power_save_en(bool en);
@@ -74,8 +102,12 @@ bool dm_get_bt_en(void);
 
 // Notifications ring buffer
 void dm_notif_push(const char *app, const char *title, const char *body, const char *time_str);
+uint32_t dm_notif_push_ex(uint32_t id, const char *app, const char *title, const char *body, const char *time_str, bool can_reply);
+bool dm_notif_remove_by_id(uint32_t id);
+uint32_t dm_notif_generation(void);
 uint8_t dm_notif_count(void);
 bool dm_notif_get(uint8_t idx, dm_notif_t *out);
+bool dm_notif_get_by_id(uint32_t id, dm_notif_t *out);
 void dm_notif_clear_all(void);
 
 // Alarms (NVS persisted)

@@ -37,6 +37,7 @@ static const char *s_temp_lock_names[PWR_LOCK_COUNT] = {
     "pwr_audio", "pwr_alarm", "pwr_wifi", "pwr_hr", "pwr_ble_sync", "pwr_usb", "pwr_dev_no_ls"
 };
 static volatile bool s_ls_allowed = false; // Default OFF at boot: safe for USB programming/debug
+static volatile uint32_t s_keep_awake_mask = 0;
 
 static uint16_t s_timeout_sec = 15;
 static uint8_t s_active_brightness = 204; // ~80%
@@ -137,13 +138,22 @@ static void pwr_state_task(void *arg) {
 
             case PWR_MSG_DIM_TIMEOUT:
                 if (s_power_state == PWR_STATE_ACTIVE) {
-                    s_power_state = PWR_STATE_DIM;
-                    if (s_cbs.on_enter_dim) s_cbs.on_enter_dim(DIM_BRIGHTNESS);
-                    arm_inactivity_timer();
+                    if (s_keep_awake_mask != 0) {
+                        arm_inactivity_timer();
+                    } else {
+                        s_power_state = PWR_STATE_DIM;
+                        if (s_cbs.on_enter_dim) s_cbs.on_enter_dim(DIM_BRIGHTNESS);
+                        arm_inactivity_timer();
+                    }
                 }
                 break;
 
             case PWR_MSG_OFF_TIMEOUT:
+                if (s_keep_awake_mask != 0) {
+                    arm_inactivity_timer();
+                    break;
+                }
+                // fallthrough
             case PWR_MSG_REQ_OFF:
                 if (s_power_state != PWR_STATE_OFF) {
                     if (s_inactivity_timer) esp_timer_stop(s_inactivity_timer);
@@ -162,7 +172,6 @@ static void pwr_state_task(void *arg) {
                 if (strcmp(msg.reason, "sleep_test") == 0) {
                     diag_usb_set_forced_off(false);
                     pwr_update_usb_lock(usb_serial_jtag_is_connected(), false);
-                    pwr_set_light_sleep_allowed(false);
                 }
                 if (s_power_state == PWR_STATE_OFF) {
                     acquire_active_locks();
@@ -210,7 +219,7 @@ esp_err_t pwr_manager_init(void) {
         esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, s_temp_lock_names[i], &s_temp_locks[i]);
     }
     acquire_active_locks();
-    pwr_set_light_sleep_allowed(false); // Kill-switch: light sleep disabled until `ls on` or `sleep_test`
+    pwr_set_light_sleep_allowed(true); // Light sleep allowed when PWR_STATE_OFF and USB unplugged
 #endif
 
     // Load persisted timeout & brightness from NVS
@@ -416,4 +425,22 @@ const char* pwr_manager_get_mode_str(void) {
         case PWR_MODE_ECO:         return "ECO SAVING (80MHz)";
         default:                   return "UNKNOWN";
     }
+}
+
+void pwr_keep_awake_set(pwr_keep_awake_src_t src, bool active) {
+    uint32_t prev = s_keep_awake_mask;
+    if (active) {
+        s_keep_awake_mask |= (uint32_t)src;
+        pwr_state_notify_activity();
+    } else {
+        s_keep_awake_mask &= ~(uint32_t)src;
+        if (prev != 0 && s_keep_awake_mask == 0) {
+            // Reset inactivity timer cleanly so user gets a full timeout window to read results
+            pwr_state_notify_activity();
+        }
+    }
+}
+
+uint32_t pwr_keep_awake_get_mask(void) {
+    return s_keep_awake_mask;
 }

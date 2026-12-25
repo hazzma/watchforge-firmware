@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "ui_gesture.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 
@@ -26,6 +27,7 @@ void ui_init(void) {
     uint8_t saved_wf = nvs_load_wf_idx();
     ui_wf_build(ui_tile_home_obj, saved_wf);
     lv_disp_load_scr(ui_scr_main);
+    ui_gesture_init();
 }
 
 void ui_set_watchface(uint8_t wf_idx) {

@@ -45,6 +45,29 @@ void diag_usb_set_forced_off(bool off);
 void diag_rtc_trace(uint8_t stage);
 void diag_rtc_trace_dump(void);
 
+typedef struct {
+    int chrg_stat;
+    int chrg_en;
+    bool usb_present;
+    float vbat_v;
+    float soc_pct;
+    float crate_pct_hr;
+    bool is_charging;
+} power_chrg_diag_t;
+
+typedef struct {
+    bool rtw_enabled;
+    int gpio15_lvl;
+    uint32_t isr_count;
+    uint32_t wake_count;
+    uint32_t reject_count;
+    const char *last_reject_reason;
+    float last_az_g;
+} power_rtw_diag_t;
+
+void power_get_chrg_diag(power_chrg_diag_t *out);
+void power_get_rtw_diag(power_rtw_diag_t *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -62,6 +62,19 @@ void pwr_update_usb_lock(bool usb_present, bool usb_forced_off);
 void pwr_set_light_sleep_allowed(bool allowed);
 bool pwr_is_light_sleep_allowed(void);
 
+// Screen Keep-Awake sources (prevents auto-dim & auto-off during active tasks)
+typedef enum {
+    PWR_KA_HEALTH_MEAS = (1U << 0),
+    PWR_KA_FLASHLIGHT  = (1U << 1),
+    PWR_KA_TIMER_RUN   = (1U << 2),
+    PWR_KA_MEMO_REC    = (1U << 3),
+    PWR_KA_CAMERA      = (1U << 4),
+    PWR_KA_CALL        = (1U << 5),
+} pwr_keep_awake_src_t;
+
+void pwr_keep_awake_set(pwr_keep_awake_src_t src, bool active);
+uint32_t pwr_keep_awake_get_mask(void);
+
 // Screen timeout (10/15/30/60s, default 15s, dim 5s prior) & brightness + NVS 2s debounce
 void pwr_set_screen_timeout_sec(uint16_t sec);
 uint16_t pwr_get_screen_timeout_sec(void);

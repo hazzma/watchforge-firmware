@@ -2,6 +2,9 @@
 #include "ui_helpers.h"
 #include "ui_watchfaces.h"
 #include "ui_apps.h"
+#include "ui_gesture.h"
+#include "ui_notif.h"
+#include "ui_music.h"
 #include "ui.h"
 #include "data_model.h"
 #include "pwr_manager.h"
@@ -12,26 +15,15 @@ lv_obj_t *ui_main_tileview = NULL;
 lv_obj_t *ui_tile_home_obj = NULL;
 lv_obj_t *ui_cc_bright_slider = NULL;
 
-static lv_obj_t *s_notif_badge_lbl = NULL;
-static lv_obj_t *s_notif_c1_app = NULL, *s_notif_c1_time = NULL, *s_notif_c1_t = NULL, *s_notif_c1_p = NULL;
-static lv_obj_t *s_notif_c2_app = NULL, *s_notif_c2_time = NULL, *s_notif_c2_t = NULL, *s_notif_c2_p = NULL;
-static lv_obj_t *s_cc_batt_lbl = NULL, *s_cc_bt_ico = NULL, *s_cc_t1_ico = NULL;
+static lv_obj_t *s_cc_batt_lbl = NULL, *s_cc_batt_ico = NULL, *s_cc_bt_ico = NULL, *s_cc_t1_ico = NULL;
 static lv_obj_t *s_cc_dnd_rect = NULL, *s_cc_rtw_rect = NULL, *s_cc_bright_lbl = NULL;
 static lv_obj_t *s_w_steps_lbl = NULL, *s_w_steps_goal_lbl = NULL, *s_w_steps_bar = NULL, *s_w_hr_lbl = NULL;
-static uint8_t s_selected_notif_idx = 0;
 
-uint8_t ui_core_get_selected_notif_idx(void) { return s_selected_notif_idx; }
+uint8_t ui_core_get_selected_notif_idx(void) { return 0; }
 
-static void notif_card_event_cb(lv_event_t *e) {
-    s_selected_notif_idx = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
-    if (dm_notif_count() == 0) ui_apps_open("notif_empty");
-    else ui_apps_open("notif_detail");
-}
-
-static void notif_clear_event_cb(lv_event_t *e) {
+static void tileview_changed_cb(lv_event_t *e) {
     (void)e;
-    dm_notif_clear_all();
-    ui_core_refresh_live();
+    ui_gesture_sync();
 }
 
 static void cc_dnd_event_cb(lv_event_t *e) {
@@ -48,42 +40,17 @@ static void cc_rtw_event_cb(lv_event_t *e) {
 
 void ui_core_refresh_live(void) {
     char buf[32];
-    if (s_notif_badge_lbl) {
-        snprintf(buf, sizeof(buf), "%u", (unsigned)dm_notif_count());
-        lv_label_set_text(s_notif_badge_lbl, buf);
-    }
-    dm_notif_t n0, n1;
-    if (s_notif_c1_app) {
-        if (dm_notif_get(0, &n0)) {
-            lv_label_set_text(s_notif_c1_app, n0.app);
-            lv_label_set_text(s_notif_c1_time, n0.time_str);
-            lv_label_set_text(s_notif_c1_t, n0.title);
-            lv_label_set_text(s_notif_c1_p, n0.body);
-        } else {
-            lv_label_set_text(s_notif_c1_app, "NOTIFICATIONS");
-            lv_label_set_text(s_notif_c1_time, "--");
-            lv_label_set_text(s_notif_c1_t, "No notifications");
-            lv_label_set_text(s_notif_c1_p, "Connect phone via BLE");
-        }
-    }
-    if (s_notif_c2_app) {
-        if (dm_notif_get(1, &n1)) {
-            lv_label_set_text(s_notif_c2_app, n1.app);
-            lv_label_set_text(s_notif_c2_time, n1.time_str);
-            lv_label_set_text(s_notif_c2_t, n1.title);
-            lv_label_set_text(s_notif_c2_p, n1.body);
-        } else {
-            lv_label_set_text(s_notif_c2_app, "--");
-            lv_label_set_text(s_notif_c2_time, "--");
-            lv_label_set_text(s_notif_c2_t, "--");
-            lv_label_set_text(s_notif_c2_p, "");
-        }
-    }
+    ui_notif_refresh();
+    ui_music_refresh_all();
     if (s_cc_batt_lbl) {
         float soc = dm_get_soc_pct();
-        if (soc > 0.0f) snprintf(buf, sizeof(buf), "%u%%", (unsigned)(soc + 0.5f));
+        bool chg = dm_get_is_charging();
+        if (soc > 0.0f) snprintf(buf, sizeof(buf), chg ? "%u%%+" : "%u%%", (unsigned)(soc + 0.5f));
         else snprintf(buf, sizeof(buf), "--%%");
         lv_label_set_text(s_cc_batt_lbl, buf);
+    }
+    if (s_cc_batt_ico) {
+        lv_obj_set_style_img_recolor(s_cc_batt_ico, lv_color_hex(dm_get_is_charging() ? 0x30D158 : 0xFFFFFF), LV_PART_MAIN);
     }
     bool ble = dm_get_ble_connected();
     if (s_cc_bt_ico) {
@@ -142,6 +109,7 @@ void ui_core_init(void) {
     lv_obj_set_style_bg_opa(ui_main_tileview, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(ui_main_tileview, LV_SCROLLBAR_MODE_OFF);
     lv_obj_clear_flag(ui_main_tileview, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(ui_main_tileview, tileview_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     // Center (1,1): Active Watchface
     ui_tile_home_obj = lv_tileview_add_tile(ui_main_tileview, 1, 1, LV_DIR_ALL);
@@ -151,46 +119,13 @@ void ui_core_init(void) {
     lv_obj_t *tile_notif = lv_tileview_add_tile(ui_main_tileview, 1, 0, LV_DIR_VER);
     lv_obj_set_style_bg_opa(tile_notif, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_clear_flag(tile_notif, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *tile_notif_n2_title_0 = ui_mk_label(tile_notif, 24, 16, 282, 38, "NOTIFICATIONS", &ui_font_inter_sb_32, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
-    (void)tile_notif_n2_title_0;
-    lv_obj_t *tile_notif_n2_badge_1 = ui_mk_rect(tile_notif, 324, 20, 70, 32, 0xFF4F00, 14, false);
-    (void)tile_notif_n2_badge_1;
-    lv_obj_t *tile_notif_n2_badge_v_2 = ui_mk_label(tile_notif, 324, 24, 70, 26, "0", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
-    s_notif_badge_lbl = tile_notif_n2_badge_v_2;
-    lv_obj_t *tile_notif_n2_c1_c_3 = ui_mk_rect(tile_notif, 16, 70, 378, 120, 0x141416, 14, true);
-    lv_obj_add_event_cb(tile_notif_n2_c1_c_3, notif_card_event_cb, LV_EVENT_CLICKED, (void *)0);
-    lv_obj_t *tile_notif_n2_c1_i_4 = ui_mk_img(tile_notif, 28, 86, &ui_ic_bell, 0xFFFFFF, true);
-    (void)tile_notif_n2_c1_i_4;
-    lv_obj_t *tile_notif_n2_c1_app_5 = ui_mk_label(tile_notif, 88, 84, 200, 26, "NOTIFICATIONS", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
-    s_notif_c1_app = tile_notif_n2_c1_app_5;
-    lv_obj_t *tile_notif_n2_c1_time_6 = ui_mk_label(tile_notif, 290, 84, 88, 26, "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_RIGHT);
-    s_notif_c1_time = tile_notif_n2_c1_time_6;
-    lv_obj_t *tile_notif_n2_c1_t_7 = ui_mk_label(tile_notif, 88, 114, 290, 32, "No notifications", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
-    s_notif_c1_t = tile_notif_n2_c1_t_7;
-    lv_obj_t *tile_notif_n2_c1_p_8 = ui_mk_label(tile_notif, 88, 150, 290, 30, "Connect phone via BLE", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
-    s_notif_c1_p = tile_notif_n2_c1_p_8;
-    lv_obj_t *tile_notif_n2_c2_c_9 = ui_mk_rect(tile_notif, 16, 200, 378, 120, 0x141416, 14, true);
-    lv_obj_add_event_cb(tile_notif_n2_c2_c_9, notif_card_event_cb, LV_EVENT_CLICKED, (void *)1);
-    lv_obj_t *tile_notif_n2_c2_i_10 = ui_mk_img(tile_notif, 28, 216, &ui_ic_mic, 0xFFFFFF, true);
-    (void)tile_notif_n2_c2_i_10;
-    lv_obj_t *tile_notif_n2_c2_app_11 = ui_mk_label(tile_notif, 88, 214, 200, 26, "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
-    s_notif_c2_app = tile_notif_n2_c2_app_11;
-    lv_obj_t *tile_notif_n2_c2_time_12 = ui_mk_label(tile_notif, 290, 214, 88, 26, "--", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_RIGHT);
-    s_notif_c2_time = tile_notif_n2_c2_time_12;
-    lv_obj_t *tile_notif_n2_c2_t_13 = ui_mk_label(tile_notif, 88, 244, 290, 32, "--", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
-    s_notif_c2_t = tile_notif_n2_c2_t_13;
-    lv_obj_t *tile_notif_n2_c2_p_14 = ui_mk_label(tile_notif, 88, 280, 290, 30, "", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
-    s_notif_c2_p = tile_notif_n2_c2_p_14;
-    lv_obj_t *tile_notif_n2_clear_15 = ui_mk_rect(tile_notif, 16, 340, 378, 80, 0x1E1E22, 14, true);
-    lv_obj_add_event_cb(tile_notif_n2_clear_15, notif_clear_event_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *tile_notif_n2_clear_t_16 = ui_mk_label(tile_notif, 16, 366, 378, 28, "CLEAR ALL", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
-    (void)tile_notif_n2_clear_t_16;
+    ui_notif_build(tile_notif);
 
     lv_obj_t *tile_cc = lv_tileview_add_tile(ui_main_tileview, 1, 2, LV_DIR_VER);
     lv_obj_set_style_bg_opa(tile_cc, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_clear_flag(tile_cc, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *tile_cc_cc_batt_i_0 = ui_mk_img(tile_cc, 16, 18, &ui_ic_battery, 0xFFFFFF, true);
-    (void)tile_cc_cc_batt_i_0;
+    s_cc_batt_ico = tile_cc_cc_batt_i_0;
     lv_obj_t *tile_cc_cc_batt_v_1 = ui_mk_label(tile_cc, 72, 26, 74, 32, "--%", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     s_cc_batt_lbl = tile_cc_cc_batt_v_1;
     lv_obj_t *tile_cc_cc_bt_i_2 = ui_mk_img(tile_cc, 346, 18, &ui_ic_bt_off, 0xFF453A, true);
@@ -298,28 +233,7 @@ void ui_core_init(void) {
     (void)tile_widgets_w3_v_24;
     lv_obj_t *tile_widgets_w3_cond_25 = ui_mk_label(tile_widgets, 36, 426, 200, 26, "No data", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)tile_widgets_w3_cond_25;
-    lv_obj_t *tile_widgets_b_w4_c_0 = ui_mk_rect(tile_widgets, 16, 518, 378, 150, 0x141416, 14, false);
-    (void)tile_widgets_b_w4_c_0;
-    lv_obj_t *tile_widgets_b_w4_title_1 = ui_mk_label(tile_widgets, 36, 526, 306, 34, "Nothing playing", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
-    (void)tile_widgets_b_w4_title_1;
-    lv_obj_t *tile_widgets_b_w4_artist_2 = ui_mk_label(tile_widgets, 36, 562, 306, 26, "No device", &ui_font_inter_med_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
-    (void)tile_widgets_b_w4_artist_2;
-    lv_obj_t *tile_widgets_b_w4_b1_3 = ui_mk_rect(tile_widgets, 36, 588, 80, 80, 0x1E1E22, 14, false);
-    (void)tile_widgets_b_w4_b1_3;
-    lv_obj_t *tile_widgets_b_w4_b1_i_4 = ui_mk_img(tile_widgets, 52, 604, &ui_ic_prev, 0xFFFFFF, true);
-    (void)tile_widgets_b_w4_b1_i_4;
-    lv_obj_t *tile_widgets_b_w4_b2_5 = ui_mk_rect(tile_widgets, 126, 588, 80, 80, 0xFF4F00, 14, false);
-    (void)tile_widgets_b_w4_b2_5;
-    lv_obj_t *tile_widgets_b_w4_b2_i_6 = ui_mk_img(tile_widgets, 142, 604, &ui_ic_play, 0xFFFFFF, true);
-    (void)tile_widgets_b_w4_b2_i_6;
-    lv_obj_t *tile_widgets_b_w4_b3_7 = ui_mk_rect(tile_widgets, 216, 588, 80, 80, 0x1E1E22, 14, false);
-    (void)tile_widgets_b_w4_b3_7;
-    lv_obj_t *tile_widgets_b_w4_b3_i_8 = ui_mk_img(tile_widgets, 232, 604, &ui_ic_next, 0xFFFFFF, true);
-    (void)tile_widgets_b_w4_b3_i_8;
-    lv_obj_t *tile_widgets_b_w4_b4_9 = ui_mk_rect(tile_widgets, 306, 588, 80, 80, 0x1E1E22, 14, false);
-    (void)tile_widgets_b_w4_b4_9;
-    lv_obj_t *tile_widgets_b_w4_b4_i_10 = ui_mk_img(tile_widgets, 322, 604, &ui_ic_stop, 0xFFFFFF, true);
-    (void)tile_widgets_b_w4_b4_i_10;
+    ui_music_build_widget(tile_widgets);
     lv_obj_t *tile_widgets_b_w4_sbtrack_11 = ui_mk_rect(tile_widgets, 400, 526, 4, 404, 0x2C2C30, 2, false);
     (void)tile_widgets_b_w4_sbtrack_11;
     lv_obj_t *tile_widgets_b_w4_sb_12 = ui_mk_rect(tile_widgets, 400, 730, 4, 200, 0xFF4F00, 2, false);
@@ -404,6 +318,13 @@ void ui_core_init(void) {
     (void)tile_launcher_b_lb_About_i_10;
     lv_obj_t *tile_launcher_b_lb_About_l_11 = ui_mk_label(tile_launcher, 205, 748, 179, 26, "About", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
     (void)tile_launcher_b_lb_About_l_11;
+    lv_obj_t *tile_launcher_b_lb_Cam_t_12 = ui_mk_rect(tile_launcher, 16, 802, 179, 128, 0x141416, 14, true);
+    lv_obj_add_event_cb(tile_launcher_b_lb_Cam_t_12, app_open_event_cb, LV_EVENT_CLICKED, "camera_remote");
+    lv_obj_t *cam_ico = ui_mk_rect(tile_launcher, 82, 832, 46, 34, 0xFFFFFF, 8, false);
+    lv_obj_t *cam_lens = ui_mk_rect(cam_ico, 14, 8, 18, 18, 0x141416, 9, false);
+    (void)cam_lens;
+    lv_obj_t *tile_launcher_b_lb_Cam_l_13 = ui_mk_label(tile_launcher, 16, 886, 179, 26, "Camera", &ui_font_inter_med_22, 0xFFFFFF, LV_TEXT_ALIGN_CENTER);
+    (void)tile_launcher_b_lb_Cam_l_13;
     lv_obj_t *tile_launcher_b_lb_sbtrack_12 = ui_mk_rect(tile_launcher, 400, 526, 4, 404, 0x2C2C30, 2, false);
     (void)tile_launcher_b_lb_sbtrack_12;
     lv_obj_t *tile_launcher_b_lb_sb_13 = ui_mk_rect(tile_launcher, 400, 730, 4, 200, 0xFF4F00, 2, false);

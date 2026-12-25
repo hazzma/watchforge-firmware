@@ -505,8 +505,10 @@ static void process_command(char *line) {
         printf("[LS_PROBE] Calling esp_light_sleep_start() for 2s...\n");
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(50));
+        diag_rtc_trace(90);
         esp_sleep_enable_timer_wakeup(2000000ULL);
         esp_err_t err = esp_light_sleep_start();
+        diag_rtc_trace(91);
         vTaskDelay(pdMS_TO_TICKS(100));
         printf("[LS_PROBE] Returned err=%s (0x%x), causes=0x%08lX\n",
                esp_err_to_name(err), err, (unsigned long)esp_sleep_get_wakeup_causes());
@@ -676,10 +678,56 @@ static void process_command(char *line) {
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(50));
         ui_power_off_now();
+    } else if (strcmp(line, "chg") == 0) {
+        power_chrg_diag_t cd = {0};
+        power_get_chrg_diag(&cd);
+        printf("[CHG] CHRG_STAT=%d CHRG_EN=%d USB=%d VBAT=%.3fV SOC=%.2f%% CRATE=%.2f%%/hr is_charging=%d\n",
+               cd.chrg_stat, cd.chrg_en, cd.usb_present ? 1 : 0,
+               cd.vbat_v, cd.soc_pct, cd.crate_pct_hr, cd.is_charging ? 1 : 0);
+        fflush(stdout);
+    } else if (strcmp(line, "i2cscan") == 0) {
+        extern i2c_master_bus_handle_t i2c_bus_handle;
+        extern SemaphoreHandle_t i2c_bus_mutex;
+        printf("[I2CSCAN] SDA(48)=%d SCL(47)=%d | Found:",
+               gpio_get_level(GPIO_NUM_48), gpio_get_level(GPIO_NUM_47));
+        if (i2c_bus_handle) {
+            bool locked = (!i2c_bus_mutex || xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(100)) == pdTRUE);
+            for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+                if (i2c_master_probe(i2c_bus_handle, addr, 20) == ESP_OK) {
+                    printf(" 0x%02X", addr);
+                }
+            }
+            if (locked && i2c_bus_mutex) xSemaphoreGive(i2c_bus_mutex);
+        }
+        printf("\n");
+        fflush(stdout);
+    } else if (strcmp(line, "rtw pintest") == 0) {
+        int hi = -1, lo = -1;
+        bool ok = lsm6dso_test_int_pin(GPIO_NUM_15, &hi, &lo);
+        printf("[RTW PINTEST] ok=%d H_LACTIVE=0 -> GPIO15=%d | H_LACTIVE=1 -> GPIO15=%d | WIRED=%s\n",
+               ok ? 1 : 0, hi, lo, (ok && hi == 0 && lo == 1) ? "YES" : "NO");
+        fflush(stdout);
+    } else if (strcmp(line, "rtw") == 0) {
+        power_rtw_diag_t rd = {0};
+        lsm6dso_rtw_regs_t regs = {0};
+        power_get_rtw_diag(&rd);
+        bool ok = lsm6dso_get_rtw_regs(&regs);
+        printf("[RTW] en=%d GPIO15=%d isr=%lu wake=%lu rej=%lu last_rej=%s last_az=%.2fg\n",
+               rd.rtw_enabled ? 1 : 0, rd.gpio15_lvl,
+               (unsigned long)rd.isr_count, (unsigned long)rd.wake_count, (unsigned long)rd.reject_count,
+               rd.last_reject_reason ? rd.last_reject_reason : "none", rd.last_az_g);
+        if (ok) {
+            printf("[RTW REGS] WU_SRC=0x%02X ALL_INT=0x%02X TAP0=0x%02X TAP2=0x%02X THS=0x%02X DUR=0x%02X MD1=0x%02X MD2=0x%02X\n",
+                   regs.wake_up_src, regs.all_int_src, regs.tap_cfg0, regs.tap_cfg2,
+                   regs.wake_up_ths, regs.wake_up_dur, regs.md1_cfg, regs.md2_cfg);
+        } else {
+            printf("[RTW REGS] I2C read failed\n");
+        }
+        fflush(stdout);
     } else if (strcmp(line, "ramlog") == 0) {
         diag_ram_log_dump();
     } else if (strcmp(line, "help") == 0) {
-        printf("Commands: ls on|off|status | rtctrace | sensor | imu | batt | touch | btn | max30103 | hr | spo2 | vib | time | ble [test] | bt on|off | wifi on|off | findphone <0|1> | media <play|next|prev> | memo list|clear | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
+        printf("Commands: ls on|off|status | rtctrace | sensor | imu | rtw | chg | batt | touch | btn | max30103 | hr | spo2 | vib | time | ble [test] | bt on|off | wifi on|off | findphone <0|1> | media <play|next|prev> | memo list|clear | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
         fflush(stdout);
     } else {
         printf("[CLI] Unknown command '%s' (type 'help')\n", line);
@@ -730,5 +778,5 @@ void diag_cli_init(void) {
     if (!s_cli_wake_sem) {
         s_cli_wake_sem = xSemaphoreCreateBinary();
     }
-    xTaskCreatePinnedToCore(diag_cli_task, "diag_cli", 4096, NULL, 1, &s_cli_task_handle, 0);
+    xTaskCreatePinnedToCore(diag_cli_task, "diag_cli", 6144, NULL, 1, &s_cli_task_handle, 0);
 }

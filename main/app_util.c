@@ -49,7 +49,14 @@ void app_calc_press(const char *key) {
         s_acc = 0.0; s_op = 0; s_new_entry = true; s_err = false;
         return;
     }
-    if (s_err) return;
+    if (s_err) {
+        if ((strlen(key) == 1 && key[0] >= '0' && key[0] <= '9') || strcmp(key, ".") == 0) {
+            snprintf(s_disp, sizeof(s_disp), "0");
+            s_acc = 0.0; s_op = 0; s_new_entry = true; s_err = false;
+        } else {
+            return;
+        }
+    }
 
     if (strlen(key) == 1 && key[0] >= '0' && key[0] <= '9') {
         if (s_new_entry || strcmp(s_disp, "0") == 0) {

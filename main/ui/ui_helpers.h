@@ -70,6 +70,7 @@ static inline lv_obj_t *ui_mk_btn(lv_obj_t *p, lv_coord_t x, lv_coord_t y, lv_co
     lv_obj_set_size(btn, w, h);
     lv_obj_set_style_bg_color(btn, lv_color_hex(bg_hex), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x3A3A40), LV_PART_MAIN | LV_STATE_PRESSED);
     lv_obj_set_style_radius(btn, rad, LV_PART_MAIN);
     lv_obj_set_style_border_width(btn, 0, LV_PART_MAIN);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
