@@ -1,6 +1,7 @@
 #include <math.h>
 #include "ui_integration.h"
 #include "display_co5300.h"
+#include "wf_frame_trace.h"
 #include "touch_cst9217.h"
 #include "wifi_manager.h"
 #include "pwr_manager.h"
@@ -165,6 +166,38 @@ static int32_t s_last_flushed_area_h = 0;
 static int s_flushed_slice_count = 0;
 static bool s_has_in_flight_slice = false;
 
+#if WF_FRAME_TRACE
+static void wf_trace_pre_handler(void);
+static void wf_trace_post_handler(uint32_t frame_dt);
+#endif
+
+#if WF_FRAME_TRACE
+static wf_trace_acct_t s_wf_acct;
+static wf_refresh_rec_t *s_wf_rec_buf = NULL;
+static uint32_t *s_wf_inter_buf = NULL;
+static uint32_t s_wf_cur_refresh_id = 0;
+static uint16_t s_wf_cur_band_idx = 0;
+static int s_wf_actual_buf_lines = 0;
+static volatile wf_workload_t s_wf_req_wl = WF_WL_NONE;
+static volatile bool s_wf_req_dump = false;
+static uint32_t s_wf_wl_start_ms = 0;
+static uint32_t s_wf_wl_step = 0;
+static uint32_t s_wf_wl_last_step_ms = 0;
+static wf_trace_summary_t s_wf_last_summary[5];
+static bool s_wf_has_summary[5] = {false};
+
+static void wf_on_tx_result(uint32_t refresh_id, bool is_last_chunk, bool is_last_band,
+                            bool ok, bool is_timeout, uint32_t done_us, uint32_t dma_dur_us) {
+    wf_trace_on_tx_result(&s_wf_acct, refresh_id, is_last_chunk, is_last_band, ok, is_timeout, done_us, dma_dur_us);
+}
+
+static void wf_render_start_cb(lv_disp_drv_t *drv) {
+    (void)drv;
+    s_wf_cur_refresh_id = wf_trace_on_render_start(&s_wf_acct, (uint32_t)esp_timer_get_time());
+    s_wf_cur_band_idx = 0;
+}
+#endif
+
 static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p) {
     uint32_t flush_buf_wait = 0;
     uint32_t flush_te_wait = 0;
@@ -196,8 +229,9 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
 
     // 2. Hardware V-Sync: Smart TE V-Blank Window on first slice
     uint32_t t_te0 = esp_timer_get_time();
+    bool te_ret = true;
     if (area->y1 == 0) {
-        display_wait_te_smart();
+        te_ret = display_wait_te_smart();
     }
     uint32_t t_te1 = esp_timer_get_time();
     flush_te_wait = (t_te1 - t_te0);
@@ -214,9 +248,25 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
     s_flushed_slice_count++;
 
     // 3. Queue slice
+#if WF_FRAME_TRACE
+    bool is_last_band = lv_disp_flush_is_last(drv);
+    uint16_t b_idx = s_wf_cur_band_idx++;
+    uint32_t rid = s_wf_cur_refresh_id;
+    display_draw_bitmap_async_tagged(area->x1, area->y1, (const uint16_t *)color_p, w, h,
+                                     rid, b_idx, is_last_band);
+#else
     display_draw_bitmap_async(area->x1, area->y1, (const uint16_t *)color_p, w, h);
+#endif
     uint32_t flush_spi_cmd = display_get_last_spi_cmd_time_us();
     uint32_t flush_q_block = display_get_last_queue_block_time_us();
+
+#if WF_FRAME_TRACE
+    wf_trace_on_band_submit(&s_wf_acct, rid, area->x1, area->y1, area->x2, area->y2,
+                            is_last_band, te_ret, flush_te_wait, flush_buf_wait,
+                            flush_spi_cmd + flush_q_block, (uint32_t)esp_timer_get_time());
+#else
+    (void)te_ret;
+#endif
 
     s_cur_spi_cmd_us += flush_spi_cmd;
     s_cur_queue_block_us += flush_q_block;
@@ -575,10 +625,16 @@ static void lvgl_display_task(void *pvParameters) {
                     ui_call_hide();
                 }
             }
+#if WF_FRAME_TRACE
+            wf_trace_pre_handler();
+#endif
             int64_t t0 = esp_timer_get_time();
             uint32_t delay_ms = lv_timer_handler();
             int64_t t1 = esp_timer_get_time();
             uint32_t frame_dt = (uint32_t)(t1 - t0);
+#if WF_FRAME_TRACE
+            wf_trace_post_handler(frame_dt);
+#endif
 
             int64_t now = esp_timer_get_time();
 
@@ -791,6 +847,14 @@ void ui_integration_init(void) {
     disp_drv.ver_res = LCD_H;
     disp_drv.flush_cb = my_disp_flush;
     disp_drv.rounder_cb = my_rounder_cb; // Force 2-pixel aligned dirty areas
+#if WF_FRAME_TRACE
+    s_wf_actual_buf_lines = lines;
+    disp_drv.render_start_cb = wf_render_start_cb;
+    s_wf_rec_buf = (wf_refresh_rec_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(wf_refresh_rec_t), MALLOC_CAP_SPIRAM);
+    s_wf_inter_buf = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    wf_trace_acct_init(&s_wf_acct, s_wf_rec_buf, s_wf_inter_buf, (s_wf_rec_buf && s_wf_inter_buf) ? WF_TRACE_MAX_RECORDS : 0);
+    display_set_tx_result_cb(wf_on_tx_result);
+#endif
     disp_drv.draw_buf = &draw_buf;
     disp_drv.full_refresh = 0;
     disp_drv.direct_mode = 0;
@@ -1234,5 +1298,154 @@ void ui_update_wifi_scan_results(uint16_t count, const void *ap_list_ptr) {
     (void)count;
     (void)ap_list_ptr;
 }
+
+#if WF_FRAME_TRACE
+static void wf_print_summary(const wf_trace_summary_t *s) {
+    printf("[WFTRACE][%s] dur=%.1fms start=%lu sub=%lu done=%lu fail=%lu full=%lu part=%lu y0=%lu bands=%lu px=%llu\n",
+           wf_workload_name(s->workload), s->active_duration_us / 1000.0,
+           (unsigned long)s->started_refreshes, (unsigned long)s->submitted_refreshes,
+           (unsigned long)s->completed_refreshes, (unsigned long)s->failed_refreshes,
+           (unsigned long)s->full_refreshes, (unsigned long)s->partial_refreshes,
+           (unsigned long)s->y0_flush_count, (unsigned long)s->total_bands,
+           (unsigned long long)s->total_pixels);
+    printf("  FPS=%.2f TE(n=%lu avg=%luus min=%lu max=%lu gaps=%lu wake=%lu) drop=%lu ovr=%lu tmo=%lu\n",
+           s->tagged_fps, (unsigned long)s->te_samples, (unsigned long)s->te_avg_us,
+           (unsigned long)s->te_min_us, (unsigned long)s->te_max_us,
+           (unsigned long)s->te_gaps, (unsigned long)s->te_wake_gaps,
+           (unsigned long)s->dropped_records, (unsigned long)s->overwritten_records,
+           (unsigned long)s->timeout_count);
+    printf("  inter(us) p50=%lu p95=%lu p99=%lu max=%lu | r2d(us) p50=%lu p95=%lu p99=%lu max=%lu\n",
+           (unsigned long)s->inter_p50_us, (unsigned long)s->inter_p95_us,
+           (unsigned long)s->inter_p99_us, (unsigned long)s->inter_max_us,
+           (unsigned long)s->r2d_p50_us, (unsigned long)s->r2d_p95_us,
+           (unsigned long)s->r2d_p99_us, (unsigned long)s->r2d_max_us);
+    printf("  sums(us): te_wait=%lu queue=%lu dma_span=%lu buf_wait=%lu | est_handler_res_avg=%luus\n",
+           (unsigned long)s->te_wait_sum_us, (unsigned long)s->queue_sum_us,
+           (unsigned long)s->dma_span_sum_us, (unsigned long)s->buf_wait_sum_us,
+           (unsigned long)s->handler_res_avg_us);
+    fflush(stdout);
+}
+
+static void wf_print_dump(void) {
+    printf("\n=== WFTRACE CONFIG & MEMORY AUDIT ===\n");
+    printf("Res=%dx%d | LVGL=%d.%d.%d | 16_SWAP=%d | LV_MEM_CUSTOM=%d | SNAPSHOT=%d | BufLines=%d | SPI=%d kHz\n",
+           LCD_W, LCD_H, LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH,
+           LV_COLOR_16_SWAP, LV_MEM_CUSTOM,
+#ifdef LV_USE_SNAPSHOT
+           LV_USE_SNAPSHOT,
+#else
+           0,
+#endif
+           s_wf_actual_buf_lines, display_get_spi_freq_khz());
+    printf("Internal Free=%zu Min=%zu MaxBlk=%zu | DMA Free=%zu MaxBlk=%zu | PSRAM Free=%zu Min=%zu MaxBlk=%zu\n",
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+           heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+           heap_caps_get_free_size(MALLOC_CAP_DMA),
+           heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+           heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+           heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    for (int i = 1; i <= 4; i++) {
+        if (s_wf_has_summary[i]) wf_print_summary(&s_wf_last_summary[i]);
+    }
+    printf("=====================================\n");
+    fflush(stdout);
+}
+
+static void wf_trace_pre_handler(void) {
+    if (s_wf_req_dump) {
+        s_wf_req_dump = false;
+        wf_print_dump();
+    }
+    if (!s_wf_acct.active && s_wf_req_wl != WF_WL_NONE) {
+        wf_workload_t wl = s_wf_req_wl;
+        s_wf_req_wl = WF_WL_NONE;
+        if (ui_main_tileview && wl == WF_WL_SWEEP) {
+            lv_obj_set_tile_id(ui_main_tileview, 1, 1, LV_ANIM_OFF);
+            lv_refr_now(NULL);
+        }
+        display_wait_flush_done();
+        s_wf_wl_start_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        s_wf_wl_last_step_ms = s_wf_wl_start_ms;
+        s_wf_wl_step = 0;
+        wf_trace_acct_begin(&s_wf_acct, wl, (uint32_t)esp_timer_get_time());
+        printf("[WFTRACE] Started workload: %s\n", wf_workload_name(wl));
+        fflush(stdout);
+    }
+    if (!s_wf_acct.active) return;
+
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (s_wf_acct.workload == WF_WL_SWEEP && ui_main_tileview) {
+        if (lv_anim_count_running() == 0 && (now_ms - s_wf_wl_last_step_ms) >= 16) {
+            s_wf_wl_last_step_ms = now_ms;
+            s_wf_wl_step++;
+            uint8_t col = (s_wf_wl_step & 1U) ? 2 : 1; // Home (1,1) <-> Widgets (2,1)
+            lv_obj_set_tile_id(ui_main_tileview, col, 1, LV_ANIM_ON);
+        }
+    } else if (s_wf_acct.workload == WF_WL_LOWER && s_wf_wl_step < 60) {
+        s_wf_wl_step++;
+        lv_area_t a = {0, 360, LCD_W - 1, 440};
+        _lv_inv_area(lv_disp_get_default(), &a);
+    } else if (s_wf_acct.workload == WF_WL_MULTI && s_wf_wl_step < 60) {
+        s_wf_wl_step++;
+        lv_area_t a1 = {10, 40, 200, 90};
+        lv_area_t a2 = {210, 380, 400, 430};
+        _lv_inv_area(lv_disp_get_default(), &a1);
+        _lv_inv_area(lv_disp_get_default(), &a2);
+    }
+}
+
+static void wf_trace_post_handler(uint32_t frame_dt) {
+    if (!s_wf_acct.active) return;
+    if (s_wf_cur_refresh_id != 0) {
+        wf_trace_on_render_end(&s_wf_acct, s_wf_cur_refresh_id, frame_dt);
+        s_wf_cur_refresh_id = 0;
+    }
+    uint32_t seq = 0, ts = 0;
+    display_get_te_snapshot(&seq, &ts);
+    wf_trace_on_te_sample(&s_wf_acct, seq, ts);
+
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    bool done = false;
+    if (s_wf_acct.workload == WF_WL_IDLE && (now_ms - s_wf_wl_start_ms) >= 3000) done = true;
+    if (s_wf_acct.workload == WF_WL_SWEEP && (now_ms - s_wf_wl_start_ms) >= 4000) done = true;
+    if ((s_wf_acct.workload == WF_WL_LOWER || s_wf_acct.workload == WF_WL_MULTI) && s_wf_wl_step >= 60) done = true;
+
+    if (done) {
+        display_wait_flush_done();
+        wf_trace_acct_end(&s_wf_acct, (uint32_t)esp_timer_get_time());
+        wf_workload_t wl = s_wf_acct.workload;
+        uint32_t *scr_r2d = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+        uint32_t *scr_int = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+        wf_trace_summarize(&s_wf_acct, &s_wf_last_summary[wl], scr_r2d, scr_int);
+        s_wf_has_summary[wl] = true;
+        if (scr_r2d) free(scr_r2d);
+        if (scr_int) free(scr_int);
+        wf_print_summary(&s_wf_last_summary[wl]);
+    }
+}
+
+bool ui_wf_trace_request(const char *cmd) {
+    if (!cmd) return false;
+    if (strcmp(cmd, "idle") == 0) s_wf_req_wl = WF_WL_IDLE;
+    else if (strcmp(cmd, "sweep") == 0) s_wf_req_wl = WF_WL_SWEEP;
+    else if (strcmp(cmd, "lower") == 0) s_wf_req_wl = WF_WL_LOWER;
+    else if (strcmp(cmd, "multi") == 0) s_wf_req_wl = WF_WL_MULTI;
+    else if (strcmp(cmd, "dump") == 0) s_wf_req_dump = true;
+    else if (strcmp(cmd, "status") == 0) ui_wf_trace_print_status();
+    else return false;
+    return true;
+}
+
+void ui_wf_trace_print_status(void) {
+    printf("[WFTRACE] enabled=1 active=%d wl=%s records=%zu\n",
+           s_wf_acct.active ? 1 : 0, wf_workload_name(s_wf_acct.workload), s_wf_acct.record_cnt);
+    fflush(stdout);
+}
+#else
+bool ui_wf_trace_request(const char *cmd) { (void)cmd; return false; }
+void ui_wf_trace_print_status(void) { printf("[WFTRACE] enabled=0\n"); fflush(stdout); }
+#endif
 
 

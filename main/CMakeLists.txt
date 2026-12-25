@@ -17,6 +17,7 @@ idf_component_register(
         "app_util.c"
         "app_memo.c"
         "max30103.c"
+        "wf_frame_trace.c"
         ${UI_SRCS}
     INCLUDE_DIRS
         "."

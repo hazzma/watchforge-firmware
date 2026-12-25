@@ -1,5 +1,6 @@
 #include "esp_timer.h"
 #include "display_co5300.h"
+#include "wf_frame_trace.h"
 #include <string.h>
 #include <stdlib.h>
 #include "freertos/FreeRTOS.h"
@@ -25,6 +26,27 @@ static volatile int s_pending_brightness = -1;
 static uint8_t s_saved_brightness = 0xD2; // Default ~82%
 static volatile bool s_display_sleeping = false;
 static volatile int s_in_flight_chunks = 0;
+static display_tx_result_cb_t s_tx_result_cb = NULL;
+static portMUX_TYPE s_te_spinlock = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint32_t s_te_seq = 0;
+
+void display_set_tx_result_cb(display_tx_result_cb_t cb) {
+    s_tx_result_cb = cb;
+}
+
+void display_get_te_snapshot(uint32_t *seq, uint32_t *ts_us) {
+    portENTER_CRITICAL(&s_te_spinlock);
+    if (seq) *seq = s_te_seq;
+    if (ts_us) *ts_us = s_last_te_time_us;
+    portEXIT_CRITICAL(&s_te_spinlock);
+}
+
+int display_get_spi_freq_khz(void) {
+    if (!spi_dev) return 0;
+    int freq_khz = 0;
+    spi_device_get_actual_freq(spi_dev, &freq_khz);
+    return freq_khz;
+}
 
 void display_set_te_smart_window_us(uint32_t window_us) {
     s_te_smart_window_us = window_us;
@@ -48,7 +70,11 @@ uint32_t display_get_last_buf_wait_time_us(void) { return s_last_buf_wait_time_u
 
 
 static void IRAM_ATTR te_gpio_isr_handler(void *arg) {
-    s_last_te_time_us = esp_timer_get_time();
+    uint32_t now_us = (uint32_t)esp_timer_get_time();
+    portENTER_CRITICAL_ISR(&s_te_spinlock);
+    s_last_te_time_us = now_us;
+    s_te_seq++;
+    portEXIT_CRITICAL_ISR(&s_te_spinlock);
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     if (s_te_sem) {
         xSemaphoreGiveFromISR(s_te_sem, &xHigherPriorityTaskWoken);
@@ -58,7 +84,39 @@ static void IRAM_ATTR te_gpio_isr_handler(void *arg) {
     }
 }
 
+#if WF_FRAME_TRACE
+typedef struct {
+    uint32_t refresh_id;
+    uint16_t band_idx;
+    bool     is_last_chunk;
+    bool     is_last_band;
+    volatile uint32_t isr_done_us;
+    volatile uint32_t dma_dur_us;
+    bool     in_use;
+} wf_spi_tag_t;
+static wf_spi_tag_t s_async_tag_pool[4];
+#endif
+
 static void IRAM_ATTR spi_post_transfer_cb(spi_transaction_t *trans) {
+#if WF_FRAME_TRACE
+    wf_spi_tag_t *tag = (wf_spi_tag_t *)trans->user;
+    if (tag && tag->is_last_chunk) {
+        uint32_t now_us = (uint32_t)esp_timer_get_time();
+        uint32_t dur = (uint32_t)(now_us - s_last_dma_start_us);
+        tag->isr_done_us = now_us;
+        tag->dma_dur_us = dur;
+        s_last_dma_duration_us = dur;
+        gpio_set_level(LCD_CS_PIN, 1);
+        s_dma_flush_in_progress = false;
+        if (s_dma_flush_sem) {
+            BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+            xSemaphoreGiveFromISR(s_dma_flush_sem, &xHigherPriorityTaskWoken);
+            if (xHigherPriorityTaskWoken) {
+                portYIELD_FROM_ISR();
+            }
+        }
+    }
+#else
     if (trans->user == (void *)1) { // Marker: final chunk of slice
         s_last_dma_duration_us = (uint32_t)(esp_timer_get_time() - s_last_dma_start_us);
         gpio_set_level(LCD_CS_PIN, 1);
@@ -71,6 +129,7 @@ static void IRAM_ATTR spi_post_transfer_cb(spi_transaction_t *trans) {
             }
         }
     }
+#endif
 }
 
 bool display_wait_te_smart(void) {
@@ -123,7 +182,29 @@ void display_wait_flush_done(void) {
         esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, pdMS_TO_TICKS(50));
         if (err == ESP_OK) {
             s_in_flight_chunks--;
+#if WF_FRAME_TRACE
+            wf_spi_tag_t *tag = r_trans ? (wf_spi_tag_t *)r_trans->user : NULL;
+            if (tag && tag->in_use) {
+                if (s_tx_result_cb) {
+                    s_tx_result_cb(tag->refresh_id, tag->is_last_chunk, tag->is_last_band,
+                                   true, false, tag->isr_done_us, tag->dma_dur_us);
+                }
+                tag->in_use = false;
+            }
+#endif
         } else {
+#if WF_FRAME_TRACE
+            for (int i = 0; i < 4; i++) {
+                if (s_async_tag_pool[i].in_use) {
+                    if (s_tx_result_cb) {
+                        s_tx_result_cb(s_async_tag_pool[i].refresh_id, s_async_tag_pool[i].is_last_chunk,
+                                       s_async_tag_pool[i].is_last_band, false, (err == ESP_ERR_TIMEOUT),
+                                       (uint32_t)esp_timer_get_time(), 0);
+                    }
+                    s_async_tag_pool[i].in_use = false;
+                }
+            }
+#endif
             s_in_flight_chunks = 0;
             break;
         }
@@ -321,7 +402,8 @@ void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w
 
 static spi_transaction_ext_t s_async_trans_pool[4];
 
-void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h) {
+void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h,
+                                      uint32_t refresh_id, uint16_t band_idx, bool is_last_band) {
     if (!spi_dev || !bitmap || w <= 0 || h <= 0) return;
 
     if (x < 0) x = 0;
@@ -375,17 +457,34 @@ void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int
         ptr += chunk;
         total_bytes -= chunk;
 
+#if WF_FRAME_TRACE
+        wf_spi_tag_t *tag = &s_async_tag_pool[chunk_idx];
+        tag->refresh_id = refresh_id;
+        tag->band_idx = band_idx;
+        tag->is_last_chunk = (total_bytes == 0);
+        tag->is_last_band = is_last_band;
+        tag->isr_done_us = 0;
+        tag->dma_dur_us = 0;
+        tag->in_use = true;
+        t->base.user = tag;
+#else
+        (void)refresh_id; (void)band_idx; (void)is_last_band;
         if (total_bytes == 0) {
             t->base.user = (void *)1; // Last chunk marker
         } else {
             t->base.user = NULL;
         }
+#endif
 
         spi_device_queue_trans(spi_dev, (spi_transaction_t *)t, portMAX_DELAY);
         s_in_flight_chunks++;
         chunk_idx++;
     }
     s_last_queue_block_time_us = (uint32_t)(esp_timer_get_time() - t_q0);
+}
+
+void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h) {
+    display_draw_bitmap_async_tagged(x, y, bitmap, w, h, 0, 0, false);
 }
 
 void display_fill_screen(uint16_t color) {

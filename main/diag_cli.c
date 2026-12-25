@@ -726,6 +726,13 @@ static void process_command(char *line) {
         fflush(stdout);
     } else if (strcmp(line, "ramlog") == 0) {
         diag_ram_log_dump();
+    } else if (strncmp(line, "wftrace ", 8) == 0) {
+        if (!ui_wf_trace_request(line + 8)) {
+            printf("[WFTRACE] Disabled or invalid arg. Use WF_FRAME_TRACE=1 and: wftrace <idle|sweep|lower|multi|dump|status>\n");
+            fflush(stdout);
+        }
+    } else if (strcmp(line, "wftrace") == 0) {
+        ui_wf_trace_print_status();
     } else if (strcmp(line, "help") == 0) {
         printf("Commands: ls on|off|status | rtctrace | sensor | imu | rtw | chg | batt | touch | btn | max30103 | hr | spo2 | vib | time | ble [test] | bt on|off | wifi on|off | findphone <0|1> | media <play|next|prev> | memo list|clear | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
         fflush(stdout);

@@ -47,6 +47,8 @@ void ui_request_music_refresh(void);
 void ui_request_camera_refresh(void);
 void ui_request_call_popup(const char *app, const char *caller, bool show);
 void main_persist_rtc_now(void);
+bool ui_wf_trace_request(const char *cmd);
+void ui_wf_trace_print_status(void);
 
 struct wifi_scanned_ap_s;
 void ui_update_wifi_scan_results(uint16_t count, const void *ap_list_ptr);
