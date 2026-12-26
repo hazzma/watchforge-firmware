@@ -187,7 +187,9 @@ static void wf_on_flush_ready(void) {
 
 static void my_disp_wait_cb(lv_disp_drv_t *drv) {
     (void)drv;
-    (void)display_wait_flush_done();
+    if (!display_wait_flush_done()) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
 }
 
 #if WF_FRAME_TRACE
@@ -453,6 +455,14 @@ typedef struct {
     uint64_t sum_sample_age_us;
     uint32_t sample_age_cnt;
     uint32_t worst_gap_us;
+    uint32_t pipe_frames;
+    uint64_t sum_pre_band_us;
+    uint64_t sum_te_wait_us;
+    uint64_t sum_compose_us;
+    uint64_t sum_prev_wait_us;
+    uint64_t sum_overlap_us;
+    uint64_t sum_dma_dur_us;
+    uint32_t max_pre_band_us;
     uint32_t inter_us[WFS_STAT_CAP];
     size_t inter_cnt;
     uint32_t f2l_us[WFS_STAT_CAP];
@@ -463,7 +473,8 @@ typedef struct {
     bool live_saw_release;
 } wfs_drag_stats_t;
 static wfs_drag_stats_t s_wfs_stats;
-static char s_wfs_last_report[256] = "none";
+static char s_wfs_last_report[320] = "none";
+static char s_wfs_last_pipe[256] = "none";
 
 static uint32_t wfs_pct(const uint32_t *arr, size_t n, int pct) {
     if (!arr || n == 0) return 0;
@@ -496,6 +507,7 @@ static void wfs_print_drag_report(const char *outcome) {
     uint32_t ip95 = wfs_pct(s_wfs_stats.inter_us, s_wfs_stats.inter_cnt, 95);
     uint32_t ip99 = wfs_pct(s_wfs_stats.inter_us, s_wfs_stats.inter_cnt, 99);
     uint32_t fp50 = wfs_pct(s_wfs_stats.f2l_us, s_wfs_stats.f2l_cnt, 50);
+    uint32_t fp95 = wfs_pct(s_wfs_stats.f2l_us, s_wfs_stats.f2l_cnt, 95);
     uint32_t fpmax = wfs_pct(s_wfs_stats.f2l_us, s_wfs_stats.f2l_cnt, 100);
     uint32_t mot_to_band = (s_wfs_stats.first_band_us >= s_wfs_stats.first_motion_us && s_wfs_stats.first_band_us > 0)
                            ? (s_wfs_stats.first_band_us - s_wfs_stats.first_motion_us) : 0;
@@ -511,7 +523,7 @@ static void wfs_print_drag_report(const char *outcome) {
     fresh = s_wf_fresh_edge_en ? 1 : 0;
 #endif
     snprintf(s_wfs_last_report, sizeof(s_wfs_last_report),
-             "path=%s(%s) own=%d te=%s hits=%lu miss=%lu fb=%s rev=%lu/%lu upd=%.1f/s(n=%lu,hold=%lu) inter=%lu/%lu/%luus f2l=%lu/%luus gap=%luus age=%luus mot2band=%luus rel2live=%luus skip=%lu",
+             "path=%s(%s) own=%d te=%s hits=%lu miss=%lu fb=%s rev=%lu/%lu upd=%.1f/s(n=%lu,hold=%lu) inter=%lu/%lu/%luus f2l=%lu/%lu/%luus gap=%luus age=%luus mot2band=%luus rel2live=%luus skip=%lu",
              s_wfs_stats.is_cached ? "cached" : "live", outcome ? outcome : "done",
              own, s_wfs_stats.is_cached ? "fresh_te" : (fresh ? "fresh_active" : "smart6000"),
              (unsigned long)s_wfs_arb.cache_hits, (unsigned long)s_wfs_arb.cache_misses,
@@ -519,10 +531,27 @@ static void wfs_print_drag_report(const char *outcome) {
              (unsigned long)dm_get_ui_rev(), (unsigned long)s_wfs_first_frame_rev,
              ups, (unsigned long)s_wfs_stats.unique_updates, (unsigned long)s_wfs_stats.stationary_holds,
              (unsigned long)ip50, (unsigned long)ip95, (unsigned long)ip99,
-             (unsigned long)fp50, (unsigned long)fpmax, (unsigned long)s_wfs_stats.worst_gap_us,
+             (unsigned long)fp50, (unsigned long)fp95, (unsigned long)fpmax, (unsigned long)s_wfs_stats.worst_gap_us,
              (unsigned long)avg_age, (unsigned long)mot_to_band, (unsigned long)rel_to_live,
              (unsigned long)s_wfs_stats.skipped_targets);
+    if (s_wfs_stats.pipe_frames > 0) {
+        uint32_t pf = s_wfs_stats.pipe_frames;
+        snprintf(s_wfs_last_pipe, sizeof(s_wfs_last_pipe),
+                 "pf=%lu pre=%luus(max=%luus) te=%luus compose=%luus prev_wait=%luus overlap=%luus dma_dur=%luus true_gap_max=%luus",
+                 (unsigned long)pf,
+                 (unsigned long)(s_wfs_stats.sum_pre_band_us / pf),
+                 (unsigned long)s_wfs_stats.max_pre_band_us,
+                 (unsigned long)(s_wfs_stats.sum_te_wait_us / pf),
+                 (unsigned long)(s_wfs_stats.sum_compose_us / pf),
+                 (unsigned long)(s_wfs_stats.sum_prev_wait_us / pf),
+                 (unsigned long)(s_wfs_stats.sum_overlap_us / pf),
+                 (unsigned long)(s_wfs_stats.sum_dma_dur_us / pf),
+                 (unsigned long)s_wfs_stats.worst_gap_us);
+    }
     printf("[WFSWIPE][DRAG] %s\n", s_wfs_last_report);
+    if (s_wfs_stats.pipe_frames > 0) {
+        printf("[WFSWIPE][PIPE] %s\n", s_wfs_last_pipe);
+    }
     fflush(stdout);
 }
 
@@ -834,6 +863,7 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
     s_wf_last_route_origin = (uint8_t)ot;
     s_wf_last_route_target = (uint8_t)tt;
 
+    uint32_t t_pre0 = (uint32_t)esp_timer_get_time();
     uint32_t cur_rev = dm_get_ui_rev();
     uint8_t frame_bri = dm_get_brightness_pct();
     bool use_native_row = ((s_wf_render_mode == WF_RENDER_NATIVE || s_wf_render_mode == WF_RENDER_HYBRID) &&
@@ -874,6 +904,14 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
         s_wf_last_row_backend = "lvgl_patch";
     }
 
+    /* Drain any prior transfer before waiting for fresh TE */
+    if (!display_wait_flush_done()) {
+        (void)wfs_abort_cached_sync_fail();
+        return;
+    }
+    uint32_t pre_band_us = (uint32_t)esp_timer_get_time() - t_pre0;
+
+    uint32_t t_te0 = (uint32_t)esp_timer_get_time();
     uint32_t cur_seq = 0, cur_ts = 0;
     if (display_wait_fresh_te(&cur_seq, &cur_ts, 22)) {
         if (s_wfs_target_seq != 0 && (int32_t)(cur_seq - s_wfs_target_seq) > 0) {
@@ -881,20 +919,32 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
         }
         s_wfs_target_seq = cur_seq + 1U;
     }
+    uint32_t te_wait_us = (uint32_t)esp_timer_get_time() - t_te0;
 
-    display_wait_flush_done();
     wf_motion mot = (wf_motion)s_wfs_arb.dir;
 
     const int band_lines = s_wfs_buf_lines;
     const int num_bands = (LCD_H + band_lines - 1) / band_lines;
-    uint32_t f_start = 0, prev_done = 0;
+    uint32_t f_start = 0;
+    uint32_t prev_submit_end_us = 0;
+    uint32_t prev_spi_done_us = 0;
+    uint32_t sum_compose_us = 0;
+    uint32_t sum_prev_wait_us = 0;
+    uint32_t sum_overlap_us = 0;
+    uint32_t sum_dma_dur_us = 0;
 
     for (int b = 0; b < num_bands; b++) {
+        /* 1. Acquire an available DMA buffer */
         int buf_id = b & 1;
         uint16_t *dst = (uint16_t *)(buf_id == 0 ? buf1 : buf2);
         while (display_buf_get_state(buf_id) == DISP_BUF_QUEUED) {
-            display_wait_flush_done();
+            if (!display_wait_flush_done()) {
+                (void)wfs_abort_cached_sync_fail();
+                return;
+            }
         }
+        /* 2. Compose current band into free buffer (overlaps DMA of band b-1) */
+        uint32_t t_c0 = (uint32_t)esp_timer_get_time();
         int y = b * band_lines;
         int rows = (y + band_lines <= LCD_H) ? band_lines : (LCD_H - y);
         wf_slide_band(dst, (size_t)LCD_W * band_lines, src, nxt, mot, (unsigned)disp_px, (unsigned)y, (unsigned)rows);
@@ -912,46 +962,86 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
                                      (s_wf_render_mode == WF_RENDER_HYBRID));
             }
         }
-        if (!display_wait_flush_done()) {
-            (void)wfs_abort_cached_sync_fail();
-            return;
+        uint32_t t_c1 = (uint32_t)esp_timer_get_time();
+        sum_compose_us += (t_c1 - t_c0);
+
+        /* 3. Reap previous transfer before issuing next panel window / SPI sequence */
+        if (b > 0) {
+            uint32_t t_w0 = t_c1;
+            if (!display_wait_flush_done()) {
+                (void)wfs_abort_cached_sync_fail();
+                return;
+            }
+            uint32_t t_w1 = (uint32_t)esp_timer_get_time();
+            sum_prev_wait_us += (t_w1 - t_w0);
+            uint32_t done_us = 0, dur_us = 0;
+            if (display_get_last_tx_completion(&done_us, &dur_us)) {
+                prev_spi_done_us = done_us;
+                sum_dma_dur_us += dur_us;
+                uint32_t ov_start = ((int32_t)(t_c0 - prev_submit_end_us) > 0) ? t_c0 : prev_submit_end_us;
+                uint32_t ov_end = ((int32_t)(t_c1 - prev_spi_done_us) < 0) ? t_c1 : prev_spi_done_us;
+                if ((int32_t)(ov_end - ov_start) > 0) {
+                    sum_overlap_us += (ov_end - ov_start);
+                }
+            }
         }
+
+        /* 4. Submit current band asynchronously (NO post-submit wait) */
         uint32_t t_tx = (uint32_t)esp_timer_get_time();
         if (b == 0) {
             f_start = t_tx;
             if (s_wfs_stats.first_band_us == 0) s_wfs_stats.first_band_us = t_tx;
-            if (sample_ts_us > 0 && t_tx >= sample_ts_us) {
+            if (sample_ts_us > 0 && (int32_t)(t_tx - sample_ts_us) >= 0) {
                 uint32_t age = t_tx - sample_ts_us;
                 s_wfs_stats.last_sample_age_us = age;
                 s_wfs_stats.sum_sample_age_us += age;
                 s_wfs_stats.sample_age_cnt++;
             }
-        } else if (prev_done > 0 && t_tx >= prev_done) {
-            uint32_t gap = t_tx - prev_done;
+        } else if (prev_spi_done_us > 0 && (int32_t)(t_tx - prev_spi_done_us) >= 0) {
+            uint32_t gap = t_tx - prev_spi_done_us;
             if (gap > s_wfs_stats.worst_gap_us) s_wfs_stats.worst_gap_us = gap;
         }
-        if (!display_draw_bitmap_async_tagged(0, (int16_t)y, dst, LCD_W, (int16_t)rows, 0, (uint16_t)b, (b == num_bands - 1))) {
+        if (!display_draw_bitmap_async_tagged(0, (int16_t)y, dst, LCD_W, (int16_t)rows,
+                                              WF_NON_LVGL_RID, (uint16_t)b, (b == num_bands - 1))) {
             (void)wfs_abort_cached_sync_fail();
             return;
         }
-        if (!display_wait_flush_done()) {
-            (void)wfs_abort_cached_sync_fail();
-            return;
-        }
-        prev_done = (uint32_t)esp_timer_get_time();
+        prev_submit_end_us = (uint32_t)esp_timer_get_time();
+        /* 5. Immediately begin composing next band into alternate free buffer */
     }
-    uint32_t f_done = prev_done;
+
+    /* 6. Drain final outstanding transfer after the loop */
+    if (!display_wait_flush_done()) {
+        (void)wfs_abort_cached_sync_fail();
+        return;
+    }
+    uint32_t last_done_us = 0, last_dur_us = 0;
+    uint32_t f_done = (uint32_t)esp_timer_get_time();
+    if (display_get_last_tx_completion(&last_done_us, &last_dur_us)) {
+        f_done = last_done_us;
+        sum_dma_dur_us += last_dur_us;
+    }
+
+    s_wfs_stats.pipe_frames++;
+    s_wfs_stats.sum_pre_band_us += pre_band_us;
+    if (pre_band_us > s_wfs_stats.max_pre_band_us) s_wfs_stats.max_pre_band_us = pre_band_us;
+    s_wfs_stats.sum_te_wait_us += te_wait_us;
+    s_wfs_stats.sum_compose_us += sum_compose_us;
+    s_wfs_stats.sum_prev_wait_us += sum_prev_wait_us;
+    s_wfs_stats.sum_overlap_us += sum_overlap_us;
+    s_wfs_stats.sum_dma_dur_us += sum_dma_dur_us;
+
     s_wfs_rendered_frames++;
     if (s_wfs_hist_cur >= 0) {
         s_wfs_hist[s_wfs_hist_cur].rendered_frames++;
         if (s_wfs_hist[s_wfs_hist_cur].first_band_us == 0) s_wfs_hist[s_wfs_hist_cur].first_band_us = f_start;
         s_wfs_hist[s_wfs_hist_cur].done_us = f_done;
     }
-    if (s_wfs_stats.f2l_cnt < WFS_STAT_CAP && f_start > 0 && f_done >= f_start) {
+    if (s_wfs_stats.f2l_cnt < WFS_STAT_CAP && f_start > 0 && (int32_t)(f_done - f_start) >= 0) {
         s_wfs_stats.f2l_us[s_wfs_stats.f2l_cnt++] = (f_done - f_start);
     }
     s_wfs_stats.unique_updates++;
-    if (s_wfs_stats.last_update_us > 0 && s_wfs_stats.inter_cnt < WFS_STAT_CAP && f_done >= s_wfs_stats.last_update_us) {
+    if (s_wfs_stats.last_update_us > 0 && s_wfs_stats.inter_cnt < WFS_STAT_CAP && (int32_t)(f_done - s_wfs_stats.last_update_us) >= 0) {
         s_wfs_stats.inter_us[s_wfs_stats.inter_cnt++] = (f_done - s_wfs_stats.last_update_us);
     }
     s_wfs_stats.last_update_us = f_done;
@@ -2747,6 +2837,7 @@ void ui_wf_swipe_print_status(void) {
            (int)s_wfs_cache_scroll_y[WFS_TILE_NOTIF],
            (unsigned long)s_wfs_widget_sync_us, (unsigned long)s_wfs_cache_sync_us);
     printf("  last_drag: %s\n", s_wfs_last_report);
+    printf("  last_pipe: %s\n", s_wfs_last_pipe);
     printf("  hist (latest %d):", (s_wfs_hist_seq < WFS_HIST_CAP) ? (int)s_wfs_hist_seq : WFS_HIST_CAP);
     uint32_t count = (s_wfs_hist_seq < WFS_HIST_CAP) ? s_wfs_hist_seq : WFS_HIST_CAP;
     for (uint32_t k = 0; k < count; k++) {

@@ -159,9 +159,19 @@ typedef struct {
 static wf_spi_tag_t s_async_tag_pool[8];
 static uint8_t s_tag_cursor = 0;
 static bool s_tx_faulted = false;
+static uint32_t s_last_tx_done_us = 0;
+static uint32_t s_last_tx_dur_us = 0;
+static bool s_last_tx_valid = false;
 
 bool display_is_tx_faulted(void) {
     return s_tx_faulted;
+}
+
+bool display_get_last_tx_completion(uint32_t *out_done_us, uint32_t *out_dur_us) {
+    if (!s_last_tx_valid) return false;
+    if (out_done_us) *out_done_us = s_last_tx_done_us;
+    if (out_dur_us) *out_dur_us = s_last_tx_dur_us;
+    return true;
 }
 
 static void IRAM_ATTR spi_post_transfer_cb(spi_transaction_t *trans) {
@@ -248,11 +258,16 @@ bool display_reap_done(uint32_t timeout_ms) {
                 if (tag->is_last_chunk && (tag->buf_id == 0 || tag->buf_id == 1)) {
                     s_buf_states[tag->buf_id] = DISP_BUF_FREE;
                 }
+                if (tag->is_last_chunk) {
+                    s_last_tx_done_us = tag->isr_done_us;
+                    s_last_tx_dur_us = tag->dma_dur_us;
+                    s_last_tx_valid = (tag->isr_done_us != 0);
+                }
                 if (s_tx_result_cb) {
                     s_tx_result_cb(tag->refresh_id, tag->band_idx, tag->is_last_chunk, tag->is_last_band,
                                    true, false, tag->isr_done_us, tag->dma_dur_us);
                 }
-                if (tag->is_last_chunk && s_flush_ready_cb) {
+                if (tag->is_last_chunk && tag->refresh_id != WF_NON_LVGL_RID && s_flush_ready_cb) {
                     s_flush_ready_cb();
                 }
                 tag->in_use = false;
@@ -265,6 +280,10 @@ bool display_reap_done(uint32_t timeout_ms) {
             /* Timeout or driver error: preserve transaction/buffer ownership until
              * accepted descriptors are actually returned by spi_device_get_trans_result.
              * Never free buffers, discard tags, raise CS, or call flush_ready early. */
+            if (!s_tx_faulted) {
+                ESP_LOGW(TAG, "TX reap fault: err=%s in_flight=%d timeout_ms=%lu",
+                         esp_err_to_name(err), s_in_flight_chunks, (unsigned long)timeout_ms);
+            }
             s_tx_fault_count++;
             s_tx_faulted = true;
             all_ok = false;
@@ -544,6 +563,7 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
     bool all_queued = true;
     CS_LOW();
     s_last_dma_start_us = esp_timer_get_time();
+    s_last_tx_valid = false;
     s_dma_flush_in_progress = true;
 
     uint64_t t_q0 = esp_timer_get_time();
