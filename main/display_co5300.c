@@ -12,8 +12,9 @@
 #include "esp_heap_caps.h"
 
 static const char *TAG = "CO5300";
-#define CS_LOW()   gpio_set_level(LCD_CS_PIN, 0)
-#define CS_HIGH()  gpio_set_level(LCD_CS_PIN, 1)
+static uint8_t s_cs_level = 1;
+#define CS_LOW()   do { s_cs_level = 0; gpio_set_level(LCD_CS_PIN, 0); } while (0)
+#define CS_HIGH()  do { s_cs_level = 1; gpio_set_level(LCD_CS_PIN, 1); } while (0)
 static spi_device_handle_t spi_dev = NULL;
 
 static SemaphoreHandle_t s_te_sem = NULL;
@@ -159,9 +160,67 @@ typedef struct {
 static wf_spi_tag_t s_async_tag_pool[8];
 static uint8_t s_tag_cursor = 0;
 static bool s_tx_faulted = false;
+static bool s_lvgl_ownership_en = true;
+static bool s_lvgl_ack_pending = false;
+static bool s_partial_abort_pending = false;
+static disp_tx_owner_t s_last_owner = DISP_OWNER_NONE;
+static uint32_t s_queued_chunks_total = 0;
+static uint32_t s_returned_chunks_total = 0;
+static int32_t  s_last_fault_err = 0;
+static uint32_t s_last_fault_us = 0;
+static uint32_t s_last_progress_us = 0;
+static uint32_t s_last_submit_us = 0;
+static uint32_t s_ack_callbacks_total = 0;
 static uint32_t s_last_tx_done_us = 0;
 static uint32_t s_last_tx_dur_us = 0;
 static bool s_last_tx_valid = false;
+
+void display_set_lvgl_ownership_enabled(bool enabled) {
+    s_lvgl_ownership_en = enabled;
+}
+
+bool display_has_lvgl_ack_pending(void) {
+    return s_lvgl_ack_pending;
+}
+
+bool display_consume_partial_abort(void) {
+    if (s_partial_abort_pending && s_in_flight_chunks == 0 && !s_tx_faulted) {
+        s_partial_abort_pending = false;
+        return true;
+    }
+    return false;
+}
+
+void display_get_tx_postmortem(display_tx_postmortem_t *out) {
+    if (!out) return;
+    out->last_owner = s_last_owner;
+    out->queued_chunks = s_queued_chunks_total;
+    out->returned_chunks = s_returned_chunks_total;
+    out->in_flight_chunks = s_in_flight_chunks;
+    out->lvgl_ack_pending = s_lvgl_ack_pending;
+    out->tx_faulted = s_tx_faulted;
+    out->partial_abort_pending = s_partial_abort_pending;
+    out->fault_count = s_tx_fault_count;
+    out->last_err = s_last_fault_err;
+    out->last_fault_us = s_last_fault_us;
+    out->last_progress_us = s_last_progress_us;
+    out->last_submit_us = s_last_submit_us;
+    out->last_done_us = s_last_tx_done_us;
+    out->cs_level = s_cs_level;
+    out->ack_callbacks = s_ack_callbacks_total;
+}
+
+/* Single exactly-once LVGL completion path.
+ * Clears s_lvgl_ack_pending BEFORE invoking callback to prevent re-entrant double ack. */
+static void complete_lvgl_ack_if_idle(void) {
+    if (s_lvgl_ack_pending && s_in_flight_chunks == 0) {
+        s_lvgl_ack_pending = false;
+        if (s_lvgl_ownership_en && s_flush_ready_cb) {
+            s_ack_callbacks_total++;
+            s_flush_ready_cb();
+        }
+    }
+}
 
 bool display_is_tx_faulted(void) {
     return s_tx_faulted;
@@ -182,6 +241,7 @@ static void IRAM_ATTR spi_post_transfer_cb(spi_transaction_t *trans) {
         tag->isr_done_us = now_us;
         tag->dma_dur_us = dur;
         s_last_dma_duration_us = dur;
+        s_cs_level = 1;
         gpio_set_level(LCD_CS_PIN, 1);
         s_dma_flush_in_progress = false;
         if (s_dma_flush_sem) {
@@ -243,6 +303,7 @@ bool display_reap_done(uint32_t timeout_ms) {
             if (s_buf_states[0] == DISP_BUF_QUEUED) s_buf_states[0] = DISP_BUF_FREE;
             if (s_buf_states[1] == DISP_BUF_QUEUED) s_buf_states[1] = DISP_BUF_FREE;
             CS_HIGH();
+            complete_lvgl_ack_if_idle();
         }
         return true;
     }
@@ -253,6 +314,8 @@ bool display_reap_done(uint32_t timeout_ms) {
         esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, pdMS_TO_TICKS(timeout_ms));
         if (err == ESP_OK) {
             s_in_flight_chunks--;
+            s_returned_chunks_total++;
+            s_last_progress_us = (uint32_t)esp_timer_get_time();
             wf_spi_tag_t *tag = r_trans ? (wf_spi_tag_t *)r_trans->user : NULL;
             if (tag && tag->in_use) {
                 if (tag->is_last_chunk && (tag->buf_id == 0 || tag->buf_id == 1)) {
@@ -267,22 +330,21 @@ bool display_reap_done(uint32_t timeout_ms) {
                     s_tx_result_cb(tag->refresh_id, tag->band_idx, tag->is_last_chunk, tag->is_last_band,
                                    true, false, tag->isr_done_us, tag->dma_dur_us);
                 }
-                if (tag->is_last_chunk && tag->refresh_id != WF_NON_LVGL_RID && s_flush_ready_cb) {
-                    s_flush_ready_cb();
-                }
                 tag->in_use = false;
             }
         } else {
             if (timeout_ms == 0 && err == ESP_ERR_TIMEOUT) {
                 all_ok = false;
-                break; // Non-blocking poll: still in flight, preserve ownership
+                break; // Non-blocking poll: still in flight, preserve ownership & ack obligation
             }
-            /* Timeout or driver error: preserve transaction/buffer ownership until
-             * accepted descriptors are actually returned by spi_device_get_trans_result.
-             * Never free buffers, discard tags, raise CS, or call flush_ready early. */
+            /* Timeout or driver error: preserve transaction/buffer ownership, CS_LOW,
+             * tag->in_use, and s_lvgl_ack_pending until accepted descriptors return. */
+            s_last_fault_err = (int32_t)err;
+            s_last_fault_us = (uint32_t)esp_timer_get_time();
             if (!s_tx_faulted) {
-                ESP_LOGW(TAG, "TX reap fault: err=%s in_flight=%d timeout_ms=%lu",
-                         esp_err_to_name(err), s_in_flight_chunks, (unsigned long)timeout_ms);
+                ESP_LOGW(TAG, "TX reap fault: err=%s owner=%d in_flight=%d ack=%d timeout_ms=%lu",
+                         esp_err_to_name(err), (int)s_last_owner, s_in_flight_chunks,
+                         s_lvgl_ack_pending ? 1 : 0, (unsigned long)timeout_ms);
             }
             s_tx_fault_count++;
             s_tx_faulted = true;
@@ -297,6 +359,7 @@ bool display_reap_done(uint32_t timeout_ms) {
         if (s_buf_states[0] == DISP_BUF_QUEUED) s_buf_states[0] = DISP_BUF_FREE;
         if (s_buf_states[1] == DISP_BUF_QUEUED) s_buf_states[1] = DISP_BUF_FREE;
         CS_HIGH();
+        complete_lvgl_ack_if_idle();
     }
     s_last_buf_wait_time_us = (uint32_t)(esp_timer_get_time() - t0);
     return all_ok && !s_tx_faulted;
@@ -361,10 +424,10 @@ void display_set_brightness(uint8_t level) {
 
 void display_apply_pending_brightness(void) {
     if (s_pending_brightness >= 0 && spi_dev && !s_display_sleeping) {
+        if (!display_wait_flush_done()) return;
         uint8_t b = (uint8_t)s_pending_brightness;
         s_saved_brightness = b;
         s_pending_brightness = -1;
-        display_wait_flush_done();
         write_cmd_data8(0x51, b);
         ESP_LOGD(TAG, "Hardware AMOLED brightness applied safely: 0x%02X (%d)", b, b);
     }
@@ -438,6 +501,7 @@ bool display_is_sleeping(void) {
 
 void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h) {
     if (!spi_dev || !bitmap || w <= 0 || h <= 0) return;
+    if (!display_wait_flush_done()) return;
 
     if (x < 0) x = 0;
     if (y < 0) y = 0;
@@ -492,26 +556,50 @@ static spi_transaction_ext_t s_async_trans_pool[4];
 
 bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h,
                                       uint32_t refresh_id, uint16_t band_idx, bool is_last_band) {
-    if (!spi_dev || !bitmap || w <= 0 || h <= 0) return false;
+    bool is_lvgl = (refresh_id != WF_NON_LVGL_RID);
+    if (!spi_dev || !bitmap || w <= 0 || h <= 0) {
+        if (is_lvgl && s_in_flight_chunks == 0 && !s_tx_faulted) {
+            s_lvgl_ack_pending = true;
+            complete_lvgl_ack_if_idle();
+        }
+        return false;
+    }
 
-    if (s_tx_faulted) {
+    /* Prevent overlapping panel commands or overwriting shared descriptor pool */
+    if (s_in_flight_chunks > 0 || s_tx_faulted) {
         if (!display_reap_done(0)) {
             s_tx_fault_count++;
+            s_last_fault_us = (uint32_t)esp_timer_get_time();
             return false;
         }
     }
+
+    s_last_owner = is_lvgl ? DISP_OWNER_LVGL : DISP_OWNER_COMPOSITOR;
 
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (x + w > LCD_W) w = LCD_W - x;
     if (y + h > LCD_H) h = LCD_H - y;
-    if (w <= 0 || h <= 0) return false;
+    if (w <= 0 || h <= 0) {
+        if (is_lvgl) {
+            s_lvgl_ack_pending = true;
+            complete_lvgl_ack_if_idle();
+        }
+        return false;
+    }
 
     uint32_t total_bytes = (uint32_t)w * h * 2;
     const uint32_t MAX_DMA_CHUNK = 32000;
     uint32_t needed_chunks = (total_bytes + MAX_DMA_CHUNK - 1U) / MAX_DMA_CHUNK;
     if (needed_chunks == 0 || needed_chunks > 4 || (s_in_flight_chunks + (int)needed_chunks) > 8) {
         s_tx_fault_count++;
+        s_last_fault_err = (int32_t)ESP_ERR_INVALID_SIZE;
+        s_last_fault_us = (uint32_t)esp_timer_get_time();
+        if (is_lvgl) {
+            s_partial_abort_pending = true;
+            s_lvgl_ack_pending = true;
+            complete_lvgl_ack_if_idle();
+        }
         return false;
     }
 
@@ -537,11 +625,23 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
         }
         if (!found) {
             s_tx_fault_count++;
+            s_last_fault_err = (int32_t)ESP_ERR_NO_MEM;
+            s_last_fault_us = (uint32_t)esp_timer_get_time();
+            if (is_lvgl) {
+                s_partial_abort_pending = true;
+                s_lvgl_ack_pending = true;
+                complete_lvgl_ack_if_idle();
+            }
             return false;
         }
         chosen_tags[c] = found;
     }
     s_tag_cursor = cursor;
+
+    /* Record LVGL acknowledgement obligation before starting panel window / chunk queue */
+    if (is_lvgl) {
+        s_lvgl_ack_pending = true;
+    }
 
     uint16_t x0 = x + LCD_COL_OFFSET;
     uint16_t x1 = x + w - 1 + LCD_COL_OFFSET;
@@ -604,22 +704,33 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
         esp_err_t qerr = spi_device_queue_trans(spi_dev, (spi_transaction_t *)t, pdMS_TO_TICKS(50));
         if (qerr != ESP_OK) {
             s_tx_fault_count++;
+            s_last_fault_err = (int32_t)qerr;
+            s_last_fault_us = (uint32_t)esp_timer_get_time();
             tag->in_use = false;
             all_queued = false;
+            if (is_lvgl) {
+                s_partial_abort_pending = true;
+            }
             if (chunk_idx > 0 || s_in_flight_chunks > 0) {
-                /* Reap any chunks already accepted into DMA before releasing CS/buffer */
-                display_reap_done(50);
+                /* Reap already-accepted chunks; if timeout occurs, ownership and
+                 * s_lvgl_ack_pending remain active until late reap completes all. */
+                (void)display_reap_done(50);
             }
             if (s_in_flight_chunks == 0) {
                 if (buf_id == 0 || buf_id == 1) s_buf_states[buf_id] = DISP_BUF_FREE;
                 s_dma_flush_in_progress = false;
+                s_tx_faulted = false;
                 CS_HIGH();
+                complete_lvgl_ack_if_idle();
             } else {
                 s_tx_faulted = true;
             }
             break;
         }
         s_in_flight_chunks++;
+        s_queued_chunks_total++;
+        s_last_submit_us = (uint32_t)esp_timer_get_time();
+        s_last_progress_us = s_last_submit_us;
         chunk_idx++;
     }
     s_last_queue_block_time_us = (uint32_t)(esp_timer_get_time() - t_q0);

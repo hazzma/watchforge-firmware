@@ -337,12 +337,12 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
         e->buf_wait_us = flush_buf_wait;
     }
 
-    // 4. Release buffer to LVGL only on confirmed completion (or safe idle after failed submit)
-    if (!tx_ok) {
-        if (display_wait_flush_done()) {
-            lv_disp_flush_ready(drv);
+    // 4. Release buffer to LVGL via single display_co5300 completion path when ownership enabled
+    if (s_wf_ownership_en) {
+        if (!tx_ok) {
+            (void)display_wait_flush_done();
         }
-    } else if (!s_wf_ownership_en) {
+    } else {
         lv_disp_flush_ready(drv);
     }
 }
@@ -1489,13 +1489,13 @@ static void lvgl_display_task(void *pvParameters) {
                 uint8_t rc = 1, rr = 1;
                 wfs_arb_abort(&s_wfs_arb, abort_fb, &restore_tile);
                 wfs_tile_col_row(restore_tile, &rc, &rr);
-                display_wait_flush_done();
+                bool drained = display_wait_flush_done();
                 if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                     if (ui_main_tileview && !ui_apps_is_open()) {
                         lv_obj_set_tile_id(ui_main_tileview, rc, rr, LV_ANIM_OFF);
                         if (rr == 1) cur_h_tile_idx = rc;
                     }
-                    if (ui_scr_main) lv_obj_invalidate(ui_scr_main);
+                    if (drained && ui_scr_main) lv_obj_invalidate(ui_scr_main);
                     xSemaphoreGive(lvgl_mutex);
                 }
                 s_wfs_stats.settle_done_us = (uint32_t)esp_timer_get_time();
@@ -1537,14 +1537,16 @@ static void lvgl_display_task(void *pvParameters) {
             if (finished) {
                 uint8_t fc = 1, fr = 1;
                 wfs_tile_col_row(final_tile, &fc, &fr);
-                display_wait_flush_done();
+                bool drained = display_wait_flush_done();
                 if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
                     if (ui_main_tileview) {
                         lv_obj_set_tile_id(ui_main_tileview, fc, fr, LV_ANIM_OFF);
                         if (fr == 1) cur_h_tile_idx = fc;
                     }
-                    lv_obj_invalidate(lv_scr_act());
-                    lv_refr_now(NULL);
+                    if (drained) {
+                        lv_obj_invalidate(lv_scr_act());
+                        lv_refr_now(NULL);
+                    }
                     xSemaphoreGive(lvgl_mutex);
                 }
                 s_wfs_stats.settle_done_us = (uint32_t)esp_timer_get_time();
@@ -1586,6 +1588,9 @@ static void lvgl_display_task(void *pvParameters) {
             uint32_t delay_ms = lv_timer_handler();
             int64_t t1 = esp_timer_get_time();
             uint32_t frame_dt = (uint32_t)(t1 - t0);
+            if (display_consume_partial_abort() && lv_scr_act()) {
+                lv_obj_invalidate(lv_scr_act());
+            }
 #if WF_FRAME_TRACE
             wf_trace_post_handler(frame_dt);
 #endif
@@ -2474,7 +2479,8 @@ static void wf_run_prepared_test(bool is_60hz) {
             uint32_t buf_wait = (uint32_t)esp_timer_get_time() - t_w0;
             uint32_t tx_start = (uint32_t)esp_timer_get_time();
             bool is_last = (b == num_bands - 1);
-            display_draw_bitmap_async_tagged(0, (int16_t)y, dst, LCD_W, (int16_t)rows, rid, (uint16_t)b, is_last);
+            display_draw_bitmap_async_tagged(0, (int16_t)y, dst, LCD_W, (int16_t)rows,
+                                             WF_NON_LVGL_RID, (uint16_t)b, is_last);
             wf_trace_on_band_submit(&s_wf_acct, rid, (uint16_t)b, (int8_t)buf_id,
                                     0, (int16_t)y, LCD_W - 1, (int16_t)(y + rows - 1),
                                     is_last, te_ok, 0, target_seq - te_step, cur_seq, cur_ts,
@@ -2598,9 +2604,9 @@ bool ui_wf_trace_request(const char *cmd) {
     else if (strcmp(cmd, "prep30") == 0) s_wf_req_wl = WF_WL_PREP30;
     else if (strcmp(cmd, "prep60") == 0) s_wf_req_wl = WF_WL_PREP60;
     else if (strncmp(cmd, "delay ", 6) == 0) { s_wf_prep_delay_us = (uint32_t)atoi(cmd + 6); }
-    else if (strcmp(cmd, "mode orig") == 0) { s_wf_ownership_en = false; s_wf_fresh_edge_en = false; }
-    else if (strcmp(cmd, "mode own") == 0) { s_wf_ownership_en = true; s_wf_fresh_edge_en = false; }
-    else if (strcmp(cmd, "mode fresh") == 0) { s_wf_ownership_en = true; s_wf_fresh_edge_en = true; }
+    else if (strcmp(cmd, "mode orig") == 0) { s_wf_ownership_en = false; s_wf_fresh_edge_en = false; display_set_lvgl_ownership_enabled(false); }
+    else if (strcmp(cmd, "mode own") == 0) { s_wf_ownership_en = true; s_wf_fresh_edge_en = false; display_set_lvgl_ownership_enabled(true); }
+    else if (strcmp(cmd, "mode fresh") == 0) { s_wf_ownership_en = true; s_wf_fresh_edge_en = true; display_set_lvgl_ownership_enabled(true); }
     else if (strcmp(cmd, "bands") == 0) s_wf_req_bands = true;
     else if (strcmp(cmd, "dump") == 0) s_wf_req_dump = true;
     else if (strcmp(cmd, "status") == 0) ui_wf_trace_print_status();
@@ -2850,6 +2856,15 @@ void ui_wf_swipe_print_status(void) {
                (unsigned long)h->model_rev, (unsigned long)h->cc_rev);
     }
     printf("\n");
+    display_tx_postmortem_t pm;
+    display_get_tx_postmortem(&pm);
+    printf("  tx_pm: owner=%d q=%lu r=%lu in=%d ack=%d fault=%d part=%d cnt=%lu err=%ld fault_us=%lu prog_us=%lu sub_us=%lu done_us=%lu cs=%u cb=%lu\n",
+           (int)pm.last_owner, (unsigned long)pm.queued_chunks, (unsigned long)pm.returned_chunks,
+           pm.in_flight_chunks, pm.lvgl_ack_pending ? 1 : 0, pm.tx_faulted ? 1 : 0,
+           pm.partial_abort_pending ? 1 : 0, (unsigned long)pm.fault_count, (long)pm.last_err,
+           (unsigned long)pm.last_fault_us, (unsigned long)pm.last_progress_us,
+           (unsigned long)pm.last_submit_us, (unsigned long)pm.last_done_us,
+           (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
     printf("  mem: int_min=%zu dma_max=%zu psram_free=%zu\n",
            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
            heap_caps_get_largest_free_block(MALLOC_CAP_DMA),

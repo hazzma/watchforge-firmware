@@ -39,8 +39,36 @@ typedef enum {
     DISP_BUF_QUEUED
 } disp_buf_state_t;
 
+typedef enum {
+    DISP_OWNER_NONE = 0,
+    DISP_OWNER_LVGL = 1,
+    DISP_OWNER_COMPOSITOR = 2
+} disp_tx_owner_t;
+
+typedef struct {
+    disp_tx_owner_t last_owner;
+    uint32_t queued_chunks;
+    uint32_t returned_chunks;
+    int      in_flight_chunks;
+    bool     lvgl_ack_pending;
+    bool     tx_faulted;
+    bool     partial_abort_pending;
+    uint32_t fault_count;
+    int32_t  last_err;
+    uint32_t last_fault_us;
+    uint32_t last_progress_us;
+    uint32_t last_submit_us;
+    uint32_t last_done_us;
+    uint8_t  cs_level;
+    uint32_t ack_callbacks;
+} display_tx_postmortem_t;
+
 void display_set_tx_result_cb(display_tx_result_cb_t cb);
 void display_set_flush_ready_cb(display_flush_ready_cb_t cb);
+void display_set_lvgl_ownership_enabled(bool enabled);
+void display_get_tx_postmortem(display_tx_postmortem_t *out);
+bool display_consume_partial_abort(void);
+bool display_has_lvgl_ack_pending(void);
 void display_buf_register(int buf_id, const void *ptr);
 int  display_buf_id_from_ptr(const void *ptr);
 disp_buf_state_t display_buf_get_state(int buf_id);
