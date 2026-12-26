@@ -73,6 +73,7 @@ static const char *TAG = "MAIN";
 #define NOTIFY_TEMP_AOD_END    (1U << 14)
 #define NOTIFY_RTW_POLL        (1U << 15)
 #define NOTIFY_CALL_EVT        (1U << 16)
+#define NOTIFY_BTN_REBOOT_COMBO (1U << 17)
 
 // --- Raise-to-Wake (RTW) Accel + Gyro Fusion Tunables ---
 #define RTW_POLL_MS             80U         // IMU sample cadence while OFF/AOD (ms)
@@ -161,6 +162,7 @@ void power_get_rtw_diag(power_rtw_diag_t *out) {
 static int64_t s_last_off_ms = 0;
 static esp_timer_handle_t s_btn_debounce_timer = NULL;
 static esp_timer_handle_t s_btn7_long_timer = NULL;
+static esp_timer_handle_t s_btn_reboot_timer = NULL;
 static esp_timer_handle_t s_ui_sec_timer = NULL;
 static esp_timer_handle_t s_chrg_60s_timer = NULL;
 static esp_timer_handle_t s_batt_30m_timer = NULL;
@@ -577,6 +579,11 @@ static void btn_debounce_cb(void *arg) {
 static void btn7_long_cb(void *arg) {
     (void)arg;
     if (s_evt_task_handle) xTaskNotify(s_evt_task_handle, NOTIFY_BTN7_LONG, eSetBits);
+}
+
+static void btn_reboot_combo_cb(void *arg) {
+    (void)arg;
+    if (s_evt_task_handle) xTaskNotify(s_evt_task_handle, NOTIFY_BTN_REBOOT_COMBO, eSetBits);
 }
 
 static void ui_sec_cb(void *arg) {
@@ -1029,6 +1036,14 @@ static void system_event_task(void *pvParameters) {
             power_state_t st = pwr_state_get();
             bool off_requested = false;
 
+            if (b5 == 0 && b16 == 0) {
+                if (s_btn_reboot_timer && !esp_timer_is_active(s_btn_reboot_timer)) {
+                    esp_timer_start_once(s_btn_reboot_timer, 3000000ULL); // 3s emergency reboot combo
+                }
+            } else if (s_btn_reboot_timer) {
+                esp_timer_stop(s_btn_reboot_timer);
+            }
+
             if (st == PWR_STATE_OFF) {
                 if (b7 == 0 || b5 == 0 || b16 == 0) {
                     s_last_wake_ms = esp_timer_get_time() / 1000;
@@ -1101,6 +1116,18 @@ static void system_event_task(void *pvParameters) {
             if (gpio_get_level(BTN_7_PIN) == 0 && pwr_state_get() != PWR_STATE_OFF) {
                 btn7_long_fired = true;
                 ui_open_power_confirm();
+            }
+        }
+
+        if (bits & NOTIFY_BTN_REBOOT_COMBO) {
+            if (gpio_get_level(BTN_5_PIN) == 0 && gpio_get_level(BTN_16_PIN) == 0) {
+                diag_rtc_trace(250);
+                if (usb_serial_jtag_is_connected()) {
+                    printf("[WDT] BTN_5+BTN_16 3s emergency reboot!\n");
+                    fflush(stdout);
+                }
+                vTaskDelay(pdMS_TO_TICKS(50));
+                esp_restart();
             }
         }
 
@@ -1692,6 +1719,8 @@ void app_main(void) {
     esp_timer_create(&db_args, &s_btn_debounce_timer);
     const esp_timer_create_args_t lp_args = { .callback = btn7_long_cb, .name = "btn7_lp" };
     esp_timer_create(&lp_args, &s_btn7_long_timer);
+    const esp_timer_create_args_t rbt_args = { .callback = btn_reboot_combo_cb, .name = "btn_rbt" };
+    esp_timer_create(&rbt_args, &s_btn_reboot_timer);
     const esp_timer_create_args_t sec_args = { .callback = ui_sec_cb, .name = "ui_sec" };
     esp_timer_create(&sec_args, &s_ui_sec_timer);
     const esp_timer_create_args_t c60_args = { .callback = chrg_60s_cb, .name = "chrg_60s" };

@@ -26,10 +26,12 @@
 #include "driver/gpio.h"
 #include "lvgl.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_sleep.h"
+#include "diag_cli.h"
 #include "driver/rtc_io.h"
 #include "freertos/task.h"
 #include <stdio.h>
@@ -59,6 +61,55 @@ static lv_obj_t *fps_label = NULL;
 static esp_timer_handle_t s_tick_timer = NULL;
 static SemaphoreHandle_t s_lvgl_wake_sem = NULL;
 static volatile bool s_lvgl_parked = false;
+static volatile int64_t s_lvgl_hb_us = 0;
+static volatile uint8_t s_wdt_arb_mode = 0, s_wdt_arb_state = 0, s_wdt_arb_orig = 0, s_wdt_arb_tgt = 0;
+static esp_timer_handle_t s_lvgl_wdt_timer = NULL;
+
+#define WF_WDT_PM_MAGIC 0x57464842UL
+#define WF_LVGL_FREEZE_TIMEOUT_MS 10000
+typedef struct {
+    uint32_t magic;
+    uint32_t count;
+    uint32_t age_ms;
+    uint8_t  mode;
+    uint8_t  state;
+    uint8_t  origin;
+    uint8_t  target;
+    display_tx_postmortem_t pm;
+} wf_wdt_pm_t;
+RTC_NOINIT_ATTR static wf_wdt_pm_t s_wdt_pm;
+
+static void lvgl_wdt_cb(void *arg) {
+    (void)arg;
+    if (!lvgl_ready || s_display_sleeping || s_lvgl_parked) return;
+    int64_t hb = s_lvgl_hb_us;
+    if (hb <= 0) return;
+    int64_t age_ms = (esp_timer_get_time() - hb) / 1000;
+    if (age_ms >= WF_LVGL_FREEZE_TIMEOUT_MS) {
+        display_tx_postmortem_t pm;
+        display_get_tx_postmortem(&pm);
+        if (s_wdt_pm.magic != WF_WDT_PM_MAGIC) {
+            memset(&s_wdt_pm, 0, sizeof(s_wdt_pm));
+            s_wdt_pm.magic = WF_WDT_PM_MAGIC;
+        }
+        s_wdt_pm.count++;
+        s_wdt_pm.age_ms = (uint32_t)age_ms;
+        s_wdt_pm.mode = s_wdt_arb_mode;
+        s_wdt_pm.state = s_wdt_arb_state;
+        s_wdt_pm.origin = s_wdt_arb_orig;
+        s_wdt_pm.target = s_wdt_arb_tgt;
+        s_wdt_pm.pm = pm;
+        diag_rtc_trace(249);
+        printf("[WDT] LVGL freeze (age=%lldms m=%u st=%u %u->%u owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu) -> reboot\n",
+               (long long)age_ms, (unsigned)s_wdt_arb_mode, (unsigned)s_wdt_arb_state,
+               (unsigned)s_wdt_arb_orig, (unsigned)s_wdt_arb_tgt,
+               (int)pm.last_owner, (unsigned long)pm.queued_chunks, (unsigned long)pm.returned_chunks,
+               pm.in_flight_chunks, pm.lvgl_ack_pending ? 1 : 0, pm.tx_faulted ? 1 : 0,
+               (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
+        fflush(stdout);
+        esp_restart();
+    }
+}
 static volatile bool s_refresh_live_pending = false;
 static volatile bool s_music_refresh_pending = false;
 static volatile bool s_camera_refresh_pending = false;
@@ -1604,12 +1655,18 @@ static void lvgl_display_task(void *pvParameters) {
             if (s_display_sleeping && s_lvgl_wake_sem) {
                 s_lvgl_parked = true;
                 xSemaphoreTake(s_lvgl_wake_sem, portMAX_DELAY);
+                s_lvgl_hb_us = esp_timer_get_time();
                 s_lvgl_parked = false;
             } else {
                 vTaskDelay(pdMS_TO_TICKS(10));
             }
             continue;
         }
+        s_lvgl_hb_us = esp_timer_get_time();
+        s_wdt_arb_mode = (uint8_t)s_wfs_arb.mode;
+        s_wdt_arb_state = (uint8_t)s_wfs_arb.state;
+        s_wdt_arb_orig = (uint8_t)s_wfs_arb.origin_tile;
+        s_wdt_arb_tgt = (uint8_t)s_wfs_arb.target_tile;
 
         if (s_wfs_req_status) {
             s_wfs_req_status = false;
@@ -2151,6 +2208,17 @@ void ui_integration_init(void) {
     (void)wifi_add_net_event_cb;
 
     lvgl_ready = true;
+    s_lvgl_hb_us = esp_timer_get_time();
+    if (!s_lvgl_wdt_timer) {
+        const esp_timer_create_args_t wdt_args = {
+            .callback = lvgl_wdt_cb,
+            .name = "lvgl_wdt",
+            .skip_unhandled_events = true,
+        };
+        if (esp_timer_create(&wdt_args, &s_lvgl_wdt_timer) == ESP_OK) {
+            esp_timer_start_periodic(s_lvgl_wdt_timer, 2000000ULL);
+        }
+    }
 
     // 8. Spawn LVGL Display Task on Core 1 (Priority 5)
     BaseType_t task_ok = xTaskCreatePinnedToCore(lvgl_display_task, "lvgl_task", 12288,
@@ -2275,6 +2343,9 @@ void ui_suspend_for_sleep(void) {
     if (s_tick_timer) {
         esp_timer_stop(s_tick_timer);
     }
+    if (s_lvgl_wdt_timer) {
+        esp_timer_stop(s_lvgl_wdt_timer);
+    }
     for (int i = 0; i < 20 && !s_lvgl_parked; i++) {
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -2291,6 +2362,10 @@ void ui_resume_and_render_first_frame(void) {
     if (!lvgl_ready) return;
     if (s_tick_timer) {
         esp_timer_start_periodic(s_tick_timer, 1000);
+    }
+    s_lvgl_hb_us = esp_timer_get_time();
+    if (s_lvgl_wdt_timer) {
+        esp_timer_start_periodic(s_lvgl_wdt_timer, 2000000ULL);
     }
     if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_display_sleeping = false;
@@ -3143,6 +3218,19 @@ void ui_wf_swipe_print_status(void) {
            (unsigned long)pm.last_fault_us, (unsigned long)pm.last_progress_us,
            (unsigned long)pm.last_submit_us, (unsigned long)pm.last_done_us,
            (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
+    if (s_wdt_pm.magic == WF_WDT_PM_MAGIC && s_wdt_pm.count > 0) {
+        printf("  wdt_pm: count=%lu age=%lums m=%u st=%u %u->%u owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu\n",
+               (unsigned long)s_wdt_pm.count, (unsigned long)s_wdt_pm.age_ms,
+               (unsigned)s_wdt_pm.mode, (unsigned)s_wdt_pm.state,
+               (unsigned)s_wdt_pm.origin, (unsigned)s_wdt_pm.target,
+               (int)s_wdt_pm.pm.last_owner,
+               (unsigned long)s_wdt_pm.pm.queued_chunks, (unsigned long)s_wdt_pm.pm.returned_chunks,
+               s_wdt_pm.pm.in_flight_chunks, s_wdt_pm.pm.lvgl_ack_pending ? 1 : 0,
+               s_wdt_pm.pm.tx_faulted ? 1 : 0, (unsigned)s_wdt_pm.pm.cs_level,
+               (unsigned long)s_wdt_pm.pm.ack_callbacks);
+    } else {
+        printf("  wdt_pm: none\n");
+    }
     printf("  mem: int_min=%zu dma_max=%zu psram_free=%zu\n",
            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
            heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
