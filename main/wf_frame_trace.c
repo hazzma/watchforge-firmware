@@ -10,7 +10,6 @@ static int cmp_u32(const void *a, const void *b) {
 
 static wf_refresh_rec_t *find_rec(wf_trace_acct_t *a, uint32_t refresh_id) {
     if (!a || !a->records || refresh_id == 0) return NULL;
-    // Search backwards (active/recent refresh is almost always at the tail)
     size_t n = a->record_cnt;
     for (size_t i = n; i > 0; i--) {
         if (a->records[i - 1].refresh_id == refresh_id) {
@@ -20,12 +19,26 @@ static wf_refresh_rec_t *find_rec(wf_trace_acct_t *a, uint32_t refresh_id) {
     return NULL;
 }
 
-void wf_trace_acct_init(wf_trace_acct_t *a, wf_refresh_rec_t *rec_buf, uint32_t *inter_buf, size_t cap) {
+static wf_band_rec_t *find_band(wf_trace_acct_t *a, uint32_t refresh_id, uint16_t band_idx) {
+    if (!a || !a->bands || refresh_id == 0) return NULL;
+    size_t n = a->band_cnt;
+    for (size_t i = n; i > 0; i--) {
+        if (a->bands[i - 1].refresh_id == refresh_id && a->bands[i - 1].band_idx == band_idx) {
+            return &a->bands[i - 1];
+        }
+    }
+    return NULL;
+}
+
+void wf_trace_acct_init(wf_trace_acct_t *a, wf_refresh_rec_t *rec_buf, uint32_t *inter_buf, size_t cap,
+                        wf_band_rec_t *band_buf, size_t band_cap) {
     if (!a) return;
     memset(a, 0, sizeof(*a));
     a->records = rec_buf;
     a->inter_done_us = inter_buf;
     a->record_cap = cap;
+    a->bands = band_buf;
+    a->band_cap = band_cap;
     a->te_min_us = 0xFFFFFFFFu;
 }
 
@@ -34,12 +47,17 @@ void wf_trace_acct_begin(wf_trace_acct_t *a, wf_workload_t wl, uint32_t now_us) 
     wf_refresh_rec_t *rec_buf = a->records;
     uint32_t *inter_buf = a->inter_done_us;
     size_t cap = a->record_cap;
+    wf_band_rec_t *band_buf = a->bands;
+    size_t bcap = a->band_cap;
     memset(a, 0, sizeof(*a));
     a->records = rec_buf;
     a->inter_done_us = inter_buf;
     a->record_cap = cap;
+    a->bands = band_buf;
+    a->band_cap = bcap;
     if (rec_buf && cap > 0) memset(rec_buf, 0, cap * sizeof(wf_refresh_rec_t));
     if (inter_buf && cap > 0) memset(inter_buf, 0, cap * sizeof(uint32_t));
+    if (band_buf && bcap > 0) memset(band_buf, 0, bcap * sizeof(wf_band_rec_t));
     a->te_min_us = 0xFFFFFFFFu;
     a->workload = wl;
     a->active = true;
@@ -62,13 +80,11 @@ uint32_t wf_trace_on_render_start(wf_trace_acct_t *a, uint32_t now_us) {
     a->started_refreshes++;
 
     if (a->records && a->record_cap > 0) {
-        wf_refresh_rec_t *r = NULL;
-        if (a->record_cnt < a->record_cap) {
-            r = &a->records[a->record_cnt++];
-        } else {
+        if (a->record_cnt >= a->record_cap) {
             a->dropped_records++;
             return id;
         }
+        wf_refresh_rec_t *r = &a->records[a->record_cnt++];
         memset(r, 0, sizeof(*r));
         r->refresh_id = id;
         r->render_start_us = now_us;
@@ -80,10 +96,11 @@ uint32_t wf_trace_on_render_start(wf_trace_acct_t *a, uint32_t now_us) {
     return id;
 }
 
-void wf_trace_on_band_submit(wf_trace_acct_t *a, uint32_t refresh_id,
+void wf_trace_on_band_submit(wf_trace_acct_t *a, uint32_t refresh_id, uint16_t band_idx, int8_t buf_id,
                               int16_t x1, int16_t y1, int16_t x2, int16_t y2,
                               bool is_last_band, bool te_ret, uint32_t te_wait_us,
-                              uint32_t buf_wait_us, uint32_t queue_us, uint32_t submit_us) {
+                              uint32_t target_te_seq, uint32_t te_seq_launch, uint32_t te_ts_launch,
+                              uint32_t buf_wait_us, uint32_t queue_us, uint32_t tx_start_us, uint32_t submit_us) {
     if (!a || !a->active || refresh_id == 0) return;
     uint32_t w = (x2 >= x1) ? (uint32_t)(x2 - x1 + 1) : 0;
     uint32_t h = (y2 >= y1) ? (uint32_t)(y2 - y1 + 1) : 0;
@@ -95,20 +112,55 @@ void wf_trace_on_band_submit(wf_trace_acct_t *a, uint32_t refresh_id,
     if (is_last_band) a->submitted_refreshes++;
 
     wf_refresh_rec_t *r = find_rec(a, refresh_id);
-    if (!r) return;
-    r->bands++;
-    r->pixels += px;
-    if (y1 < r->first_y) r->first_y = y1;
-    if (y2 > r->last_y) r->last_y = y2;
-    r->te_wait_us += te_wait_us;
-    r->buf_wait_us += buf_wait_us;
-    r->queue_us += queue_us;
-    r->last_submit_us = submit_us;
-    if (r->bands == 1) r->te_wait_ret = te_ret ? 1 : 0;
-    if (is_last_band) r->submitted = true;
+    if (r) {
+        r->bands++;
+        r->pixels += px;
+        if (y1 < r->first_y) r->first_y = y1;
+        if (y2 > r->last_y) r->last_y = y2;
+        r->te_wait_us += te_wait_us;
+        r->buf_wait_us += buf_wait_us;
+        r->queue_us += queue_us;
+        r->last_submit_us = submit_us;
+        if (!r->has_first_tx) {
+            r->has_first_tx = true;
+            r->first_tx_start_us = tx_start_us;
+            r->te_wait_ret = te_ret ? 1 : 0;
+            r->launch_phase_us = (uint32_t)(tx_start_us - te_ts_launch);
+        }
+        if (is_last_band) r->submitted = true;
+    }
+
+    if (a->bands && a->band_cap > 0) {
+        if (a->band_cnt < a->band_cap) {
+            wf_band_rec_t *b = &a->bands[a->band_cnt++];
+            b->refresh_id = refresh_id;
+            b->band_idx = band_idx;
+            b->x1 = x1; b->y1 = y1; b->x2 = x2; b->y2 = y2;
+            b->buf_id = buf_id;
+            b->target_te_seq = target_te_seq;
+            b->te_seq_at_launch = te_seq_launch;
+            b->te_ts_at_launch = te_ts_launch;
+            b->submit_us = submit_us;
+            b->tx_start_us = tx_start_us;
+            b->tx_end_us = 0;
+            b->te_wait_us = te_wait_us;
+            b->te_wait_ret = te_ret ? 1 : 0;
+            b->late_start = (!te_ret || ((uint32_t)(tx_start_us - te_ts_launch) > 6000U));
+            if (r && r->has_prev_band_done) {
+                b->inter_band_gap_us = (uint32_t)(tx_start_us - r->prev_band_done_us);
+                if (b->inter_band_gap_us > r->worst_band_gap_us) {
+                    r->worst_band_gap_us = b->inter_band_gap_us;
+                }
+            } else {
+                b->inter_band_gap_us = 0;
+            }
+        } else {
+            a->band_truncated++;
+        }
+    }
 }
 
-void wf_trace_on_tx_result(wf_trace_acct_t *a, uint32_t refresh_id,
+void wf_trace_on_tx_result(wf_trace_acct_t *a, uint32_t refresh_id, uint16_t band_idx,
                            bool is_last_chunk, bool is_last_band,
                            bool ok, bool is_timeout, uint32_t done_us, uint32_t dma_dur_us) {
     if (!a || refresh_id == 0) return;
@@ -130,6 +182,10 @@ void wf_trace_on_tx_result(wf_trace_acct_t *a, uint32_t refresh_id,
 
     if (is_last_chunk) {
         r->dma_sum_us += dma_dur_us;
+        r->prev_band_done_us = done_us;
+        r->has_prev_band_done = true;
+        wf_band_rec_t *b = find_band(a, refresh_id, band_idx);
+        if (b) b->tx_end_us = done_us;
     }
 
     if (is_last_chunk && is_last_band && !r->completed && !r->has_error) {
@@ -199,7 +255,8 @@ static void calc_pcts(uint32_t *arr, size_t n, uint32_t *p50, uint32_t *p95, uin
     *pmax = arr[n - 1];
 }
 
-void wf_trace_summarize(const wf_trace_acct_t *a, wf_trace_summary_t *out, uint32_t *scratch_r2d, uint32_t *scratch_inter) {
+void wf_trace_summarize(const wf_trace_acct_t *a, wf_trace_summary_t *out,
+                        uint32_t *scratch_r2d, uint32_t *scratch_inter, uint32_t *scratch_f2l) {
     if (!a || !out) return;
     memset(out, 0, sizeof(*out));
     out->workload = a->workload;
@@ -216,6 +273,8 @@ void wf_trace_summarize(const wf_trace_acct_t *a, wf_trace_summary_t *out, uint3
     out->dropped_records = a->dropped_records;
     out->overwritten_records = a->overwritten_records;
     out->timeout_count = a->timeout_count;
+    out->target_misses = a->target_misses;
+    out->band_truncated = a->band_truncated;
 
     if (out->active_duration_us > 0) {
         out->tagged_fps = ((double)a->completed_refreshes * 1000000.0) / (double)out->active_duration_us;
@@ -226,6 +285,7 @@ void wf_trace_summarize(const wf_trace_acct_t *a, wf_trace_summary_t *out, uint3
     out->te_max_us = a->te_max_us;
     out->te_gaps = a->te_gaps;
     out->te_wake_gaps = a->te_wake_gaps;
+    out->phase_min_us = 0xFFFFFFFFu;
 
     size_t r2d_n = 0;
     uint64_t res_sum = 0;
@@ -235,19 +295,31 @@ void wf_trace_summarize(const wf_trace_acct_t *a, wf_trace_summary_t *out, uint3
         out->queue_sum_us += r->queue_us;
         out->dma_span_sum_us += r->dma_sum_us;
         out->buf_wait_sum_us += r->buf_wait_us;
+        if (r->worst_band_gap_us > out->worst_gap_us) out->worst_gap_us = r->worst_band_gap_us;
+        if (r->has_first_tx) {
+            if (r->launch_phase_us < out->phase_min_us) out->phase_min_us = r->launch_phase_us;
+            if (r->launch_phase_us > out->phase_max_us) out->phase_max_us = r->launch_phase_us;
+        }
         if (r->completed) {
             uint32_t r2d = (uint32_t)(r->final_done_us - r->render_start_us);
+            uint32_t f2l = r->has_first_tx ? (uint32_t)(r->final_done_us - r->first_tx_start_us) : r2d;
             if (scratch_r2d) scratch_r2d[r2d_n] = r2d;
+            if (scratch_f2l) scratch_f2l[r2d_n] = f2l;
             r2d_n++;
             uint32_t overhead = r->te_wait_us + r->buf_wait_us + r->queue_us;
             uint32_t est = (r->handler_dt_us > overhead) ? (r->handler_dt_us - overhead) : 0;
             res_sum += est;
         }
     }
+    if (out->phase_min_us == 0xFFFFFFFFu) out->phase_min_us = 0;
     if (r2d_n > 0) {
         out->handler_res_avg_us = (uint32_t)(res_sum / r2d_n);
         if (scratch_r2d) {
             calc_pcts(scratch_r2d, r2d_n, &out->r2d_p50_us, &out->r2d_p95_us, &out->r2d_p99_us, &out->r2d_max_us);
+        }
+        if (scratch_f2l) {
+            uint32_t dummy_p99 = 0;
+            calc_pcts(scratch_f2l, r2d_n, &out->f2l_p50_us, &out->f2l_p95_us, &dummy_p99, &out->f2l_max_us);
         }
     }
     if (scratch_inter && a->inter_done_us && a->inter_done_cnt > 0) {
@@ -258,10 +330,12 @@ void wf_trace_summarize(const wf_trace_acct_t *a, wf_trace_summary_t *out, uint3
 
 const char *wf_workload_name(wf_workload_t wl) {
     switch (wl) {
-        case WF_WL_IDLE:  return "idle";
-        case WF_WL_SWEEP: return "sweep";
-        case WF_WL_LOWER: return "lower";
-        case WF_WL_MULTI: return "multi";
-        default:          return "none";
+        case WF_WL_IDLE:   return "idle";
+        case WF_WL_SWEEP:  return "sweep";
+        case WF_WL_LOWER:  return "lower";
+        case WF_WL_MULTI:  return "multi";
+        case WF_WL_PREP30: return "prep30";
+        case WF_WL_PREP60: return "prep60";
+        default:           return "none";
     }
 }

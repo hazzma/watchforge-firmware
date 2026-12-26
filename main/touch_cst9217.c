@@ -4,6 +4,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -25,6 +26,7 @@ static SemaphoreHandle_t touch_mutex = NULL;
 static uint16_t last_x = 0;
 static uint16_t last_y = 0;
 static bool touch_pressed = false;
+static uint32_t last_sample_ts_us = 0;
 
 static int i2c_err_log_cnt = 0;
 static int i2c_tx_fails = 0;  // Track TX-only failures for reconnect logic
@@ -166,6 +168,7 @@ static void touch_task(void *pvParameters) {
 
         uint16_t tx = 0, ty = 0;
         bool pressed = touch_read_internal(&tx, &ty);
+        uint32_t now_us = (uint32_t)esp_timer_get_time();
 
         if (!pressed && i2c_err_log_cnt > 0) {
             fail_streak++;
@@ -183,6 +186,7 @@ static void touch_task(void *pvParameters) {
 
         if (touch_mutex) {
             xSemaphoreTake(touch_mutex, portMAX_DELAY);
+            last_sample_ts_us = now_us;
             if (pressed) {
                 last_x = tx;
                 last_y = ty;
@@ -389,17 +393,29 @@ esp_err_t touch_cst9217_init(void) {
 }
 
 bool touch_read(uint16_t *x, uint16_t *y) {
+    return touch_read_ts(x, y, NULL);
+}
+
+bool touch_read_ts(uint16_t *x, uint16_t *y, uint32_t *sample_ts_us) {
     if (!touch_mutex) {
         if (x) *x = 0;
         if (y) *y = 0;
+        if (sample_ts_us) *sample_ts_us = 0;
         return false;
     }
-    bool pressed;
-    xSemaphoreTake(touch_mutex, portMAX_DELAY);
-    if (x) *x = last_x;
-    if (y) *y = last_y;
-    pressed = touch_pressed;
-    xSemaphoreGive(touch_mutex);
+    bool pressed = false;
+    if (xSemaphoreTake(touch_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        if (x) *x = last_x;
+        if (y) *y = last_y;
+        if (sample_ts_us) *sample_ts_us = last_sample_ts_us;
+        pressed = touch_pressed;
+        xSemaphoreGive(touch_mutex);
+    } else {
+        if (x) *x = last_x;
+        if (y) *y = last_y;
+        if (sample_ts_us) *sample_ts_us = last_sample_ts_us;
+        pressed = touch_pressed;
+    }
     return pressed;
 }
 

@@ -1,0 +1,10 @@
+idf_component_register(
+    SRCS
+        "src/wf_surface.c"
+        "src/wf_blend.c"
+        "src/wf_draw.c"
+        "src/wf_font.c"
+        "src/wf_row_bright.c"
+    INCLUDE_DIRS
+        "include"
+)

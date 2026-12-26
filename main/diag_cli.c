@@ -403,10 +403,12 @@ static void process_command(char *line) {
     } else if (strcmp(line, "on") == 0) {
         pwr_state_request_on("cli");
     } else if (strcmp(line, "ls on") == 0) {
+        dm_set_dev_mode_en(false);
         pwr_set_light_sleep_allowed(true);
         printf("[CLI] Light sleep ALLOWED (dev lock released)\n");
         fflush(stdout);
     } else if (strcmp(line, "ls off") == 0) {
+        dm_set_dev_mode_en(true);
         pwr_set_light_sleep_allowed(false);
         printf("[CLI] Light sleep DISABLED (pwr_dev_no_ls lock held)\n");
         fflush(stdout);
@@ -728,11 +730,25 @@ static void process_command(char *line) {
         diag_ram_log_dump();
     } else if (strncmp(line, "wftrace ", 8) == 0) {
         if (!ui_wf_trace_request(line + 8)) {
-            printf("[WFTRACE] Disabled or invalid arg. Use WF_FRAME_TRACE=1 and: wftrace <idle|sweep|lower|multi|dump|status>\n");
+            printf("[WFTRACE] Disabled or invalid arg. Use WF_FRAME_TRACE=1 and: wftrace <idle|sweep|lower|multi|prep30|prep60|mode orig|own|fresh|bands|dump|status>\n");
             fflush(stdout);
         }
     } else if (strcmp(line, "wftrace") == 0) {
         ui_wf_trace_print_status();
+    } else if (strncmp(line, "wfswipe ", 8) == 0) {
+        if (!ui_wf_swipe_request(line + 8)) {
+            printf("[WFSWIPE] Invalid arg or busy. Use: wfswipe <live|cached|status>\n");
+            fflush(stdout);
+        }
+    } else if (strcmp(line, "wfswipe") == 0) {
+        ui_wf_swipe_print_status();
+    } else if (strncmp(line, "wfrender ", 9) == 0) {
+        if (!ui_wf_render_request(line + 9)) {
+            printf("[WFRENDER] Invalid arg or busy. Use: wfrender <lvgl|cached|native|hybrid|status|benchmark>\n");
+            fflush(stdout);
+        }
+    } else if (strcmp(line, "wfrender") == 0) {
+        ui_wf_render_print_status();
     } else if (strcmp(line, "help") == 0) {
         printf("Commands: ls on|off|status | rtctrace | sensor | imu | rtw | chg | batt | touch | btn | max30103 | hr | spo2 | vib | time | ble [test] | bt on|off | wifi on|off | findphone <0|1> | media <play|next|prev> | memo list|clear | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
         fflush(stdout);

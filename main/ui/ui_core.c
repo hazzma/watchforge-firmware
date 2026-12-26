@@ -13,6 +13,10 @@
 lv_obj_t *ui_scr_main = NULL;
 lv_obj_t *ui_main_tileview = NULL;
 lv_obj_t *ui_tile_home_obj = NULL;
+lv_obj_t *ui_tile_widgets_obj = NULL;
+lv_obj_t *ui_tile_launcher_obj = NULL;
+lv_obj_t *ui_tile_notif_obj = NULL;
+lv_obj_t *ui_tile_cc_obj = NULL;
 lv_obj_t *ui_cc_bright_slider = NULL;
 
 static lv_obj_t *s_cc_batt_lbl = NULL, *s_cc_batt_ico = NULL, *s_cc_bt_ico = NULL, *s_cc_t1_ico = NULL;
@@ -68,9 +72,14 @@ void ui_core_refresh_live(void) {
         lv_obj_set_style_bg_color(s_cc_rtw_rect, lv_color_hex(dm_get_raise_to_wake_en() ? 0xFF4F00 : 0x1E1E22), LV_PART_MAIN);
     }
     if (s_cc_bright_lbl) {
-        snprintf(buf, sizeof(buf), "%u%%", (unsigned)dm_get_brightness_pct());
+        uint8_t bri = dm_get_brightness_pct();
+        snprintf(buf, sizeof(buf), "%u%%", (unsigned)bri);
         lv_label_set_text(s_cc_bright_lbl, buf);
+        if (ui_cc_bright_slider && lv_slider_get_value(ui_cc_bright_slider) != (int32_t)bri) {
+            lv_slider_set_value(ui_cc_bright_slider, (int32_t)bri, LV_ANIM_OFF);
+        }
     }
+    ui_swipe_on_model_refresh(dm_get_ui_rev());
     if (s_w_steps_lbl) {
         uint32_t st = dm_get_steps();
         uint32_t gl = dm_get_steps_goal();
@@ -117,11 +126,13 @@ void ui_core_init(void) {
     lv_obj_set_style_bg_opa(ui_tile_home_obj, LV_OPA_TRANSP, LV_PART_MAIN);
 
     lv_obj_t *tile_notif = lv_tileview_add_tile(ui_main_tileview, 1, 0, LV_DIR_VER);
+    ui_tile_notif_obj = tile_notif;
     lv_obj_set_style_bg_opa(tile_notif, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_clear_flag(tile_notif, LV_OBJ_FLAG_SCROLLABLE);
     ui_notif_build(tile_notif);
 
     lv_obj_t *tile_cc = lv_tileview_add_tile(ui_main_tileview, 1, 2, LV_DIR_VER);
+    ui_tile_cc_obj = tile_cc;
     lv_obj_set_style_bg_opa(tile_cc, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_clear_flag(tile_cc, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *tile_cc_cc_batt_i_0 = ui_mk_img(tile_cc, 16, 18, &ui_ic_battery, 0xFFFFFF, true);
@@ -171,12 +182,16 @@ void ui_core_init(void) {
     (void)tile_cc_cc_t6_i_19;
     lv_obj_t *tile_cc_cc_t6_l_20 = ui_mk_label(tile_cc, 210, 438, 184, 26, "SETTINGS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_CENTER);
     (void)tile_cc_cc_t6_l_20;
-    lv_obj_t *tile_cc_cc_bright_21 = ui_mk_slider(tile_cc, 16, 72, 300, 12, 80, 0xFF4F00, 0x141416);
+    uint8_t init_bri = dm_get_brightness_pct();
+    char bri_txt[8];
+    snprintf(bri_txt, sizeof(bri_txt), "%u%%", (unsigned)init_bri);
+    lv_obj_t *tile_cc_cc_bright_21 = ui_mk_slider(tile_cc, 16, 72, 300, 12, init_bri, 0xFF4F00, 0x141416);
     ui_cc_bright_slider = tile_cc_cc_bright_21;
-    lv_obj_t *tile_cc_cc_bright_v_22 = ui_mk_label(tile_cc, 330, 68, 64, 32, "80%", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_t *tile_cc_cc_bright_v_22 = ui_mk_label(tile_cc, 330, 68, 64, 32, bri_txt, &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_RIGHT);
     s_cc_bright_lbl = tile_cc_cc_bright_v_22;
 
     lv_obj_t *tile_widgets = lv_tileview_add_tile(ui_main_tileview, 2, 1, LV_DIR_HOR);
+    ui_tile_widgets_obj = tile_widgets;
     lv_obj_set_style_bg_opa(tile_widgets, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_add_flag(tile_widgets, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(tile_widgets, LV_DIR_VER);
@@ -240,6 +255,7 @@ void ui_core_init(void) {
     (void)tile_widgets_b_w4_sb_12;
 
     lv_obj_t *tile_launcher = lv_tileview_add_tile(ui_main_tileview, 0, 1, LV_DIR_HOR);
+    ui_tile_launcher_obj = tile_launcher;
     lv_obj_set_style_bg_opa(tile_launcher, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_add_flag(tile_launcher, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(tile_launcher, LV_DIR_VER);

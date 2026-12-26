@@ -1510,9 +1510,12 @@ static void disp_refresh_aod_bri_chips(void) {
 
 static void disp_bright_cb(lv_event_t *e) {
     lv_obj_t *sl = lv_event_get_target(e);
-    uint8_t pct = (uint8_t)lv_slider_get_value(sl);
-    if (pct < 5) pct = 5;
-    uint8_t hw = (uint8_t)(15 + (pct * 240) / 100);
+    int32_t raw = lv_slider_get_value(sl);
+    if (raw < 10) raw = 10;
+    if (raw > 100) raw = 100;
+    uint8_t pct = (uint8_t)raw;
+    if (pct == dm_get_brightness_pct()) return;
+    uint8_t hw = dm_bright_pct_to_hw(pct);
     dm_set_brightness_pct(pct);
     pwr_set_active_brightness(hw);
     display_set_brightness(hw);
@@ -1568,6 +1571,7 @@ static void build_app_set_display(lv_obj_t *scr) {
     lv_obj_t *set_display_sd_l_br_3 = ui_mk_label(scr, 16, 64, 378, 26, "BRIGHTNESS", &ui_font_inter_sb_22, 0x8E8E93, LV_TEXT_ALIGN_LEFT);
     (void)set_display_sd_l_br_3;
     lv_obj_t *set_display_sd_sl_4 = ui_mk_slider(scr, 26, 120, 358, 12, dm_get_brightness_pct(), 0xFF4F00, 0x141416);
+    lv_slider_set_range(set_display_sd_sl_4, 10, 100);
     lv_obj_set_ext_click_area(set_display_sd_sl_4, 24);
     lv_obj_clear_flag(set_display_sd_sl_4, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(set_display_sd_sl_4, disp_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
@@ -1859,6 +1863,13 @@ static void sys_reset_cb(lv_event_t *e) {
     esp_restart();
 }
 
+static void sys_dev_mode_cb(lv_event_t *e) {
+    lv_obj_t *sw = lv_event_get_target(e);
+    bool en = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    dm_set_dev_mode_en(en);
+    pwr_set_light_sleep_allowed(!en);
+}
+
 static void build_app_set_system(lv_obj_t *scr) {
     lv_obj_t *set_system_sy_ABOUT_r_0 = ui_mk_rect(scr, 16, 42, 378, 80, 0x141416, 14, true);
     lv_obj_add_event_cb(set_system_sy_ABOUT_r_0, nav_app_cb, LV_EVENT_CLICKED, "set_about");
@@ -1880,6 +1891,16 @@ static void build_app_set_system(lv_obj_t *scr) {
     lv_obj_add_event_cb(set_system_sy_RESET_r_8, sys_reset_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *set_system_sy_RESET_l_9 = ui_mk_label(scr, 36, 427, 300, 30, "RESET", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
     (void)set_system_sy_RESET_l_9;
+    lv_obj_t *set_system_sy_DEV_r_10 = ui_mk_rect(scr, 16, 492, 378, 80, 0x141416, 14, false);
+    (void)set_system_sy_DEV_r_10;
+    lv_obj_t *set_system_sy_DEV_l_11 = ui_mk_label(scr, 36, 517, 250, 30, "DEV MODE (NO LS)", &ui_font_inter_med_28, 0xFFFFFF, LV_TEXT_ALIGN_LEFT);
+    (void)set_system_sy_DEV_l_11;
+    lv_obj_t *set_system_sy_DEV_sw_12 = ui_mk_switch(scr, 306, 510, 80, 44, dm_get_dev_mode_en(), 0xFF4F00, 0xFF4F00);
+    lv_obj_add_event_cb(set_system_sy_DEV_sw_12, sys_dev_mode_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_t *set_system_sy_sp_13 = lv_obj_create(scr);
+    lv_obj_remove_style_all(set_system_sy_sp_13);
+    lv_obj_set_pos(set_system_sy_sp_13, 0, 582);
+    lv_obj_set_size(set_system_sy_sp_13, 1, 48);
 }
 
 static void build_app_set_about(lv_obj_t *scr) {

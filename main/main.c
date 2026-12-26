@@ -1591,6 +1591,9 @@ void app_main(void) {
 #endif
     pwr_set_screen_timeout_sec(dm_get_screen_timeout());
     pwr_set_active_brightness((uint8_t)((dm_get_brightness_pct() * 255) / 100));
+    if (dm_get_dev_mode_en()) {
+        pwr_set_light_sleep_allowed(false);
+    }
 
     // 4. Wi-Fi NOT initialized at boot (Fase 1.6)
     wifi_manager_set_scan_cb(on_wifi_scan_done);

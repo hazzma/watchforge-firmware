@@ -2,10 +2,16 @@
 #include "ui_integration.h"
 #include "display_co5300.h"
 #include "wf_frame_trace.h"
+#include "wf_slide.h"
+#include "wf_swipe_arb.h"
+#include "wf_gfx_adapter.h"
+#include "wf_row_bright.h"
 #include "touch_cst9217.h"
 #include "wifi_manager.h"
 #include "pwr_manager.h"
 #include "ui/ui.h"
+#include "ui/ui_core.h"
+#include "ui/ui_notif.h"
 #include "ui/ui_aod.h"
 #include "ui/ui_gesture.h"
 #include "ui/ui_music.h"
@@ -175,20 +181,36 @@ static void wf_trace_post_handler(uint32_t frame_dt);
 static wf_trace_acct_t s_wf_acct;
 static wf_refresh_rec_t *s_wf_rec_buf = NULL;
 static uint32_t *s_wf_inter_buf = NULL;
+static wf_band_rec_t *s_wf_band_buf = NULL;
 static uint32_t s_wf_cur_refresh_id = 0;
 static uint16_t s_wf_cur_band_idx = 0;
 static int s_wf_actual_buf_lines = 0;
+static bool s_wf_ownership_en = false;
+static bool s_wf_fresh_edge_en = false;
+static uint32_t s_wf_prep_delay_us = 0;
 static volatile wf_workload_t s_wf_req_wl = WF_WL_NONE;
 static volatile bool s_wf_req_dump = false;
+static volatile bool s_wf_req_bands = false;
 static uint32_t s_wf_wl_start_ms = 0;
 static uint32_t s_wf_wl_step = 0;
 static uint32_t s_wf_wl_last_step_ms = 0;
-static wf_trace_summary_t s_wf_last_summary[5];
-static bool s_wf_has_summary[5] = {false};
+static wf_trace_summary_t s_wf_last_summary[7];
+static bool s_wf_has_summary[7] = {false};
 
-static void wf_on_tx_result(uint32_t refresh_id, bool is_last_chunk, bool is_last_band,
+static void wf_on_tx_result(uint32_t refresh_id, uint16_t band_idx, bool is_last_chunk, bool is_last_band,
                             bool ok, bool is_timeout, uint32_t done_us, uint32_t dma_dur_us) {
-    wf_trace_on_tx_result(&s_wf_acct, refresh_id, is_last_chunk, is_last_band, ok, is_timeout, done_us, dma_dur_us);
+    wf_trace_on_tx_result(&s_wf_acct, refresh_id, band_idx, is_last_chunk, is_last_band, ok, is_timeout, done_us, dma_dur_us);
+}
+
+static void wf_on_flush_ready(void) {
+    if (s_wf_ownership_en) {
+        lv_disp_flush_ready(&disp_drv);
+    }
+}
+
+static void my_disp_wait_cb(lv_disp_drv_t *drv) {
+    (void)drv;
+    display_wait_flush_done();
 }
 
 static void wf_render_start_cb(lv_disp_drv_t *drv) {
@@ -215,6 +237,17 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
     }
 
     // 1. Buffer ownership wait
+#if WF_FRAME_TRACE
+    int buf_id = display_buf_id_from_ptr(color_p);
+    if (s_wf_ownership_en) {
+        uint32_t t_w0 = esp_timer_get_time();
+        display_wait_flush_done();
+        uint32_t t_w1 = esp_timer_get_time();
+        flush_buf_wait = (t_w1 - t_w0);
+        s_cur_dma_wait_us += flush_buf_wait;
+        s_has_in_flight_slice = false;
+    } else
+#endif
     if (s_has_in_flight_slice) {
         uint32_t t_w0 = esp_timer_get_time();
         display_wait_flush_done();
@@ -227,12 +260,24 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
     // Safely apply any pending brightness changes while SPI DMA is completely idle
     display_apply_pending_brightness();
 
-    // 2. Hardware V-Sync: Smart TE V-Blank Window on first slice
+    // 2. Hardware V-Sync: Smart TE V-Blank Window on first slice (or fresh-edge in trace mode)
     uint32_t t_te0 = esp_timer_get_time();
     bool te_ret = true;
+    uint32_t te_seq_launch = 0, te_ts_launch = 0;
+#if WF_FRAME_TRACE
+    if (s_wf_fresh_edge_en && s_wf_acct.active && s_wf_cur_band_idx == 0) {
+        te_ret = display_wait_fresh_te(&te_seq_launch, &te_ts_launch, 20);
+    } else if (area->y1 == 0) {
+        te_ret = display_wait_te_smart();
+        display_get_te_snapshot(&te_seq_launch, &te_ts_launch);
+    } else {
+        display_get_te_snapshot(&te_seq_launch, &te_ts_launch);
+    }
+#else
     if (area->y1 == 0) {
         te_ret = display_wait_te_smart();
     }
+#endif
     uint32_t t_te1 = esp_timer_get_time();
     flush_te_wait = (t_te1 - t_te0);
     s_cur_te_wait_us += flush_te_wait;
@@ -252,6 +297,7 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
     bool is_last_band = lv_disp_flush_is_last(drv);
     uint16_t b_idx = s_wf_cur_band_idx++;
     uint32_t rid = s_wf_cur_refresh_id;
+    uint32_t tx_start_us = (uint32_t)esp_timer_get_time();
     display_draw_bitmap_async_tagged(area->x1, area->y1, (const uint16_t *)color_p, w, h,
                                      rid, b_idx, is_last_band);
 #else
@@ -261,11 +307,14 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
     uint32_t flush_q_block = display_get_last_queue_block_time_us();
 
 #if WF_FRAME_TRACE
-    wf_trace_on_band_submit(&s_wf_acct, rid, area->x1, area->y1, area->x2, area->y2,
-                            is_last_band, te_ret, flush_te_wait, flush_buf_wait,
-                            flush_spi_cmd + flush_q_block, (uint32_t)esp_timer_get_time());
+    wf_trace_on_band_submit(&s_wf_acct, rid, b_idx, (int8_t)buf_id,
+                            area->x1, area->y1, area->x2, area->y2,
+                            is_last_band, te_ret, flush_te_wait,
+                            te_seq_launch, te_seq_launch, te_ts_launch,
+                            flush_buf_wait, flush_spi_cmd + flush_q_block,
+                            tx_start_us, (uint32_t)esp_timer_get_time());
 #else
-    (void)te_ret;
+    (void)te_ret; (void)te_seq_launch; (void)te_ts_launch;
 #endif
 
     s_cur_spi_cmd_us += flush_spi_cmd;
@@ -287,18 +336,506 @@ static void my_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
     }
 
     // 4. Release buffer to LVGL
+#if WF_FRAME_TRACE
+    if (!s_wf_ownership_en) {
+        lv_disp_flush_ready(drv);
+    }
+#else
     lv_disp_flush_ready(drv);
+#endif
+}
+
+static lv_indev_t *s_touch_indev = NULL;
+static wfs_arb_t s_wfs_arb;
+static int s_wfs_buf_lines = 0;
+static uint16_t *s_wfs_cache[WFS_TILE_COUNT] = {NULL};
+static bool s_wfs_cache_valid[WFS_TILE_COUNT] = {false};
+static uint32_t s_wfs_cache_gen[WFS_TILE_COUNT] = {0};
+static uint32_t s_wfs_cache_rev[WFS_TILE_COUNT] = {0};
+static uint16_t *s_wfs_patch_buf = NULL;
+static lv_coord_t s_wfs_widgets_scroll_y = 0;
+static lv_coord_t s_wfs_launcher_scroll_y = 0;
+static volatile bool s_wfs_dirty[WFS_TILE_COUNT] = {true, true, true, true, true};
+static volatile bool s_wfs_cc_bright_dirty = false;
+static volatile bool s_wfs_cc_other_dirty = false;
+static uint8_t s_wfs_last_cc_bri = 0;
+static bool s_wfs_last_cc_dnd = false;
+static bool s_wfs_last_cc_rtw = true;
+static bool s_wfs_last_cc_ble = false;
+static int s_wfs_last_cc_soc = -1;
+static volatile uint32_t s_wfs_model_rev = 0;
+static volatile uint32_t s_wfs_widget_sync_us = 0;
+static volatile uint32_t s_wfs_cache_sync_us = 0;
+static uint32_t s_wfs_first_frame_rev = 0;
+
+typedef enum {
+    WF_RENDER_LVGL = 0,
+    WF_RENDER_CACHED = 1,
+    WF_RENDER_NATIVE = 2,
+    WF_RENDER_HYBRID = 3
+} wf_render_mode_t;
+
+static wf_render_mode_t s_wf_render_mode = WF_RENDER_CACHED;
+static volatile int s_wf_req_render_mode = -1;
+static volatile bool s_wf_req_render_status = false;
+static volatile bool s_wf_req_render_bench = false;
+static wf_font_t s_wf_font;
+static wf_row_bright_cache_t s_wf_bright_cache;
+static uint16_t *s_wf_bright_cache_buf = NULL;
+static const char *s_wf_last_row_backend = "lvgl_patch";
+static uint8_t s_wf_last_route_origin = 0;
+static uint8_t s_wf_last_route_target = 0;
+
+static const char *wf_render_mode_name(wf_render_mode_t m) {
+    switch (m) {
+        case WF_RENDER_LVGL:   return "lvgl";
+        case WF_RENDER_CACHED: return "cached";
+        case WF_RENDER_NATIVE: return "native";
+        case WF_RENDER_HYBRID: return "hybrid";
+        default:               return "unknown";
+    }
+}
+
+static bool wfs_ensure_bright_cache_buf(void) {
+    size_t bytes = (size_t)WF_BRIGHT_ROW_W * WF_BRIGHT_ROW_H * sizeof(uint16_t);
+    if (!s_wf_bright_cache_buf) {
+        s_wf_bright_cache_buf = (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+        if (s_wf_bright_cache_buf) {
+            wf_row_bright_cache_init(&s_wf_bright_cache, s_wf_bright_cache_buf, bytes);
+        }
+    }
+    return (s_wf_bright_cache_buf != NULL);
+}
+static volatile int s_wfs_req_mode = -1;
+static volatile bool s_wfs_req_status = false;
+static uint32_t s_wfs_target_seq = 0;
+static uint32_t s_wfs_start_faults = 0;
+
+#define WFS_STAT_CAP 128
+typedef struct {
+    bool active;
+    bool is_cached;
+    uint32_t first_motion_us;
+    uint32_t first_band_us;
+    uint32_t release_us;
+    uint32_t settle_done_us;
+    uint32_t last_update_us;
+    uint32_t unique_updates;
+    uint32_t stationary_holds;
+    uint32_t skipped_targets;
+    uint32_t last_sample_age_us;
+    uint64_t sum_sample_age_us;
+    uint32_t sample_age_cnt;
+    uint32_t worst_gap_us;
+    uint32_t inter_us[WFS_STAT_CAP];
+    size_t inter_cnt;
+    uint32_t f2l_us[WFS_STAT_CAP];
+    size_t f2l_cnt;
+    int16_t live_last_scroll_x;
+    bool live_was_pressed;
+    bool live_saw_release;
+} wfs_drag_stats_t;
+static wfs_drag_stats_t s_wfs_stats;
+static char s_wfs_last_report[256] = "none";
+
+static uint32_t wfs_pct(const uint32_t *arr, size_t n, int pct) {
+    if (!arr || n == 0) return 0;
+    uint32_t tmp[WFS_STAT_CAP];
+    size_t m = (n > WFS_STAT_CAP) ? WFS_STAT_CAP : n;
+    memcpy(tmp, arr, m * sizeof(uint32_t));
+    for (size_t i = 1; i < m; i++) {
+        uint32_t k = tmp[i];
+        size_t j = i;
+        while (j > 0 && tmp[j - 1] > k) { tmp[j] = tmp[j - 1]; j--; }
+        tmp[j] = k;
+    }
+    size_t idx = (size_t)(((m - 1) * (size_t)pct) / 100U);
+    return tmp[idx];
+}
+
+static void wfs_stats_begin(bool is_cached, uint32_t start_us) {
+    memset(&s_wfs_stats, 0, sizeof(s_wfs_stats));
+    s_wfs_stats.active = true;
+    s_wfs_stats.is_cached = is_cached;
+    s_wfs_stats.first_motion_us = start_us;
+    s_wfs_stats.live_last_scroll_x = ui_main_tileview ? lv_obj_get_scroll_x(ui_main_tileview) : 0;
+}
+
+static void wfs_print_drag_report(const char *outcome) {
+    if (!s_wfs_stats.active) return;
+    s_wfs_stats.active = false;
+    uint32_t ip50 = wfs_pct(s_wfs_stats.inter_us, s_wfs_stats.inter_cnt, 50);
+    uint32_t ip95 = wfs_pct(s_wfs_stats.inter_us, s_wfs_stats.inter_cnt, 95);
+    uint32_t ip99 = wfs_pct(s_wfs_stats.inter_us, s_wfs_stats.inter_cnt, 99);
+    uint32_t fp50 = wfs_pct(s_wfs_stats.f2l_us, s_wfs_stats.f2l_cnt, 50);
+    uint32_t fpmax = wfs_pct(s_wfs_stats.f2l_us, s_wfs_stats.f2l_cnt, 100);
+    uint32_t mot_to_band = (s_wfs_stats.first_band_us >= s_wfs_stats.first_motion_us && s_wfs_stats.first_band_us > 0)
+                           ? (s_wfs_stats.first_band_us - s_wfs_stats.first_motion_us) : 0;
+    uint32_t rel_to_live = (s_wfs_stats.settle_done_us >= s_wfs_stats.release_us && s_wfs_stats.release_us > 0)
+                           ? (s_wfs_stats.settle_done_us - s_wfs_stats.release_us) : 0;
+    uint32_t avg_age = s_wfs_stats.sample_age_cnt ? (uint32_t)(s_wfs_stats.sum_sample_age_us / s_wfs_stats.sample_age_cnt) : 0;
+    double dur_s = (s_wfs_stats.settle_done_us > s_wfs_stats.first_motion_us)
+                   ? ((double)(s_wfs_stats.settle_done_us - s_wfs_stats.first_motion_us) / 1000000.0) : 0.0;
+    double ups = (dur_s > 0.01) ? ((double)s_wfs_stats.unique_updates / dur_s) : 0.0;
+
+    int own = 0, fresh = 0;
+#if WF_FRAME_TRACE
+    own = s_wf_ownership_en ? 1 : 0;
+    fresh = s_wf_fresh_edge_en ? 1 : 0;
+#endif
+    snprintf(s_wfs_last_report, sizeof(s_wfs_last_report),
+             "path=%s(%s) own=%d te=%s hits=%lu miss=%lu fb=%s rev=%lu/%lu upd=%.1f/s(n=%lu,hold=%lu) inter=%lu/%lu/%luus f2l=%lu/%luus gap=%luus age=%luus mot2band=%luus rel2live=%luus skip=%lu",
+             s_wfs_stats.is_cached ? "cached" : "live", outcome ? outcome : "done",
+             own, s_wfs_stats.is_cached ? "fresh_te" : (fresh ? "fresh_active" : "smart6000"),
+             (unsigned long)s_wfs_arb.cache_hits, (unsigned long)s_wfs_arb.cache_misses,
+             wfs_fallback_str(s_wfs_arb.last_fallback),
+             (unsigned long)dm_get_ui_rev(), (unsigned long)s_wfs_first_frame_rev,
+             ups, (unsigned long)s_wfs_stats.unique_updates, (unsigned long)s_wfs_stats.stationary_holds,
+             (unsigned long)ip50, (unsigned long)ip95, (unsigned long)ip99,
+             (unsigned long)fp50, (unsigned long)fpmax, (unsigned long)s_wfs_stats.worst_gap_us,
+             (unsigned long)avg_age, (unsigned long)mot_to_band, (unsigned long)rel_to_live,
+             (unsigned long)s_wfs_stats.skipped_targets);
+    printf("[WFSWIPE][DRAG] %s\n", s_wfs_last_report);
+    fflush(stdout);
+}
+
+static bool wfs_ensure_caches(void) {
+    size_t img_bytes = (size_t)LCD_W * LCD_H * sizeof(uint16_t);
+    for (int i = 0; i < WFS_TILE_COUNT; i++) {
+        if (!s_wfs_cache[i]) s_wfs_cache[i] = (uint16_t *)heap_caps_malloc(img_bytes, MALLOC_CAP_SPIRAM);
+        if (!s_wfs_cache[i]) return false;
+    }
+    if (!s_wfs_patch_buf) {
+        s_wfs_patch_buf = (uint16_t *)heap_caps_malloc((size_t)LCD_W * 60U * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    }
+    return true;
+}
+
+static void wfs_free_caches(void) {
+    for (int i = 0; i < WFS_TILE_COUNT; i++) {
+        if (s_wfs_cache[i]) { free(s_wfs_cache[i]); s_wfs_cache[i] = NULL; }
+        s_wfs_cache_valid[i] = false;
+        s_wfs_cache_rev[i] = 0;
+    }
+    if (s_wfs_patch_buf) { free(s_wfs_patch_buf); s_wfs_patch_buf = NULL; }
+}
+
+void ui_swipe_on_model_refresh(uint32_t rev) {
+    s_wfs_model_rev = rev;
+    s_wfs_widget_sync_us = (uint32_t)esp_timer_get_time();
+    s_wfs_dirty[WFS_TILE_HOME] = true;
+    s_wfs_dirty[WFS_TILE_WIDGETS] = true;
+    s_wfs_dirty[WFS_TILE_NOTIF] = true;
+
+    uint8_t bri = dm_get_brightness_pct();
+    bool dnd = dm_get_dnd_en();
+    bool rtw = dm_get_raise_to_wake_en();
+    bool ble = dm_get_ble_connected();
+    int soc = (int)(dm_get_soc_pct() + 0.5f) * (dm_get_is_charging() ? 1 : -1);
+    if (bri != s_wfs_last_cc_bri) {
+        s_wfs_last_cc_bri = bri;
+        s_wfs_cc_bright_dirty = true;
+        s_wfs_dirty[WFS_TILE_CC] = true;
+    }
+    if (dnd != s_wfs_last_cc_dnd || rtw != s_wfs_last_cc_rtw || ble != s_wfs_last_cc_ble || soc != s_wfs_last_cc_soc) {
+        s_wfs_last_cc_dnd = dnd;
+        s_wfs_last_cc_rtw = rtw;
+        s_wfs_last_cc_ble = ble;
+        s_wfs_last_cc_soc = soc;
+        s_wfs_cc_other_dirty = true;
+        s_wfs_dirty[WFS_TILE_CC] = true;
+    }
+}
+
+static bool wfs_patch_cc_bright_row(void) {
+    if (!ui_tile_cc_obj || !s_wfs_cache[WFS_TILE_CC] || !s_wfs_cache_valid[WFS_TILE_CC] || !s_wfs_patch_buf) {
+        return false;
+    }
+    const int16_t row_y = 56;
+    const int16_t row_h = 52;
+    size_t row_bytes = (size_t)LCD_W * (size_t)row_h * sizeof(uint16_t);
+    lv_obj_update_layout(ui_tile_cc_obj);
+    lv_area_t obj_area;
+    lv_obj_get_coords(ui_tile_cc_obj, &obj_area);
+    lv_area_t patch_area = {
+        .x1 = obj_area.x1,
+        .y1 = (lv_coord_t)(obj_area.y1 + row_y),
+        .x2 = (lv_coord_t)(obj_area.x1 + LCD_W - 1),
+        .y2 = (lv_coord_t)(obj_area.y1 + row_y + row_h - 1)
+    };
+    memset(s_wfs_patch_buf, 0x00, row_bytes);
+
+    lv_disp_t *obj_disp = lv_obj_get_disp(ui_tile_cc_obj);
+    if (!obj_disp || !obj_disp->driver) return false;
+    lv_disp_drv_t drv;
+    lv_disp_drv_init(&drv);
+    drv.hor_res = lv_disp_get_hor_res(obj_disp);
+    drv.ver_res = lv_disp_get_ver_res(obj_disp);
+    lv_disp_drv_use_generic_set_px_cb(&drv, LV_IMG_CF_TRUE_COLOR);
+
+    lv_disp_t fake_disp;
+    memset(&fake_disp, 0, sizeof(fake_disp));
+    fake_disp.driver = &drv;
+
+    lv_draw_ctx_t *draw_ctx = lv_mem_alloc(obj_disp->driver->draw_ctx_size);
+    if (!draw_ctx) return false;
+    obj_disp->driver->draw_ctx_init(fake_disp.driver, draw_ctx);
+    fake_disp.driver->draw_ctx = draw_ctx;
+    draw_ctx->clip_area = &patch_area;
+    draw_ctx->buf_area = &patch_area;
+    draw_ctx->buf = (void *)s_wfs_patch_buf;
+    drv.draw_ctx = draw_ctx;
+
+    lv_disp_t *refr_ori = _lv_refr_get_disp_refreshing();
+    _lv_refr_set_disp_refreshing(&fake_disp);
+    lv_obj_redraw(draw_ctx, ui_tile_cc_obj);
+    _lv_refr_set_disp_refreshing(refr_ori);
+
+    obj_disp->driver->draw_ctx_deinit(fake_disp.driver, draw_ctx);
+    lv_mem_free(draw_ctx);
+
+    memcpy(s_wfs_cache[WFS_TILE_CC] + (size_t)row_y * LCD_W, s_wfs_patch_buf, row_bytes);
+    s_wfs_cc_bright_dirty = false;
+    s_wfs_dirty[WFS_TILE_CC] = false;
+    s_wfs_cache_rev[WFS_TILE_CC] = dm_get_ui_rev();
+    s_wfs_cache_gen[WFS_TILE_CC]++;
+    s_wfs_cache_sync_us = (uint32_t)esp_timer_get_time();
+    return true;
+}
+
+static lv_obj_t *wfs_tile_obj(wfs_tile_t t);
+
+static bool wfs_sync_tile_cache(wfs_tile_t tile) {
+    if (tile >= WFS_TILE_COUNT) return false;
+    lv_obj_t *obj = wfs_tile_obj(tile);
+    if (!obj || !s_wfs_cache[tile]) return false;
+
+    uint32_t cur_rev = dm_get_ui_rev();
+    if (tile == WFS_TILE_CC && s_wfs_cache_valid[tile] && s_wfs_cc_bright_dirty && !s_wfs_cc_other_dirty) {
+        if (wfs_patch_cc_bright_row()) return true;
+    }
+
+    size_t img_bytes = (size_t)LCD_W * LCD_H * sizeof(uint16_t);
+    lv_img_dsc_t dsc;
+    if (lv_snapshot_take_to_buf(obj, LV_IMG_CF_TRUE_COLOR, &dsc, s_wfs_cache[tile], img_bytes) == LV_RES_OK) {
+        s_wfs_cache_valid[tile] = true;
+        s_wfs_dirty[tile] = false;
+        s_wfs_cache_rev[tile] = cur_rev;
+        s_wfs_cache_gen[tile]++;
+        s_wfs_cache_sync_us = (uint32_t)esp_timer_get_time();
+        if (tile == WFS_TILE_CC) {
+            s_wfs_cc_bright_dirty = false;
+            s_wfs_cc_other_dirty = false;
+        }
+        return true;
+    }
+    return false;
+}
+
+static lv_obj_t *wfs_tile_obj(wfs_tile_t t) {
+    switch (t) {
+        case WFS_TILE_HOME:     return ui_tile_home_obj;
+        case WFS_TILE_WIDGETS:  return ui_tile_widgets_obj;
+        case WFS_TILE_LAUNCHER: return ui_tile_launcher_obj;
+        case WFS_TILE_NOTIF:    return ui_tile_notif_obj;
+        case WFS_TILE_CC:       return ui_tile_cc_obj;
+        default:                return NULL;
+    }
+}
+
+static wfs_tile_t wfs_active_tile(void) {
+    if (!ui_main_tileview) return WFS_TILE_INVALID;
+    lv_obj_t *act = lv_tileview_get_tile_act(ui_main_tileview);
+    for (int i = 0; i < WFS_TILE_COUNT; i++) {
+        if (act == wfs_tile_obj((wfs_tile_t)i)) return (wfs_tile_t)i;
+    }
+    return WFS_TILE_INVALID;
+}
+
+static uint8_t wfs_caches_mask(void) {
+    uint8_t m = 0;
+    for (int i = 0; i < WFS_TILE_COUNT; i++) {
+        if (s_wfs_cache[i] && s_wfs_cache_valid[i]) m |= (uint8_t)(1U << i);
+    }
+    return m;
+}
+
+static void wfs_warm_caches_if_idle(void) {
+    if (s_wfs_arb.mode != WFS_MODE_CACHED || s_wfs_arb.state != WFS_IDLE) return;
+    if (!lvgl_ready || s_display_sleeping || ui_apps_is_open() || !ui_scr_main || lv_scr_act() != ui_scr_main) return;
+    if (lv_anim_count_running() != 0 || !ui_tile_home_obj || !ui_tile_widgets_obj) return;
+    if (!wfs_ensure_caches()) return;
+
+    lv_coord_t sy_w = lv_obj_get_scroll_y(ui_tile_widgets_obj);
+    if (sy_w != s_wfs_widgets_scroll_y) {
+        s_wfs_widgets_scroll_y = sy_w;
+        s_wfs_dirty[WFS_TILE_WIDGETS] = true;
+    }
+    if (ui_tile_launcher_obj) {
+        lv_coord_t sy_l = lv_obj_get_scroll_y(ui_tile_launcher_obj);
+        if (sy_l != s_wfs_launcher_scroll_y) {
+            s_wfs_launcher_scroll_y = sy_l;
+            s_wfs_dirty[WFS_TILE_LAUNCHER] = true;
+        }
+    }
+
+    for (int i = 0; i < WFS_TILE_COUNT; i++) {
+        lv_obj_t *obj = wfs_tile_obj((wfs_tile_t)i);
+        if (obj && (s_wfs_dirty[i] || !s_wfs_cache_valid[i])) {
+            wfs_sync_tile_cache((wfs_tile_t)i);
+            break; // Warm 1 tile per idle pass
+        }
+    }
+}
+
+static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
+    if (!buf1 || !buf2 || s_wfs_buf_lines <= 0) return;
+    wfs_tile_t ot = s_wfs_arb.origin_tile;
+    wfs_tile_t tt = s_wfs_arb.target_tile;
+    if (ot >= WFS_TILE_COUNT || tt >= WFS_TILE_COUNT) return;
+    s_wf_last_route_origin = (uint8_t)ot;
+    s_wf_last_route_target = (uint8_t)tt;
+
+    uint8_t frame_bri = dm_get_brightness_pct();
+    uint32_t cur_rev = dm_get_ui_rev();
+    bool use_native_row = ((s_wf_render_mode == WF_RENDER_NATIVE || s_wf_render_mode == WF_RENDER_HYBRID) &&
+                           (ot == WFS_TILE_CC || tt == WFS_TILE_CC));
+    if (s_wfs_dirty[tt] || s_wfs_cache_rev[tt] != cur_rev) {
+        if (!(use_native_row && tt == WFS_TILE_CC && s_wfs_cache_valid[tt] && !s_wfs_cc_other_dirty)) {
+            if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                wfs_sync_tile_cache(tt);
+                xSemaphoreGive(lvgl_mutex);
+            }
+        }
+    }
+    if (s_wfs_stats.first_band_us == 0) {
+        s_wfs_first_frame_rev = use_native_row ? cur_rev : s_wfs_cache_rev[tt];
+    }
+    const uint16_t *src = s_wfs_cache[ot];
+    const uint16_t *nxt = s_wfs_cache[tt];
+    if (!src || !nxt) return;
+
+    int16_t cc_ty = 0;
+    if (use_native_row) {
+        if (ot == WFS_TILE_HOME && tt == WFS_TILE_CC) cc_ty = (int16_t)(LCD_H - disp_px);
+        else if (ot == WFS_TILE_CC && tt == WFS_TILE_HOME) cc_ty = (int16_t)disp_px;
+        s_wf_last_row_backend = (s_wf_render_mode == WF_RENDER_HYBRID) ? "native_hybrid" : "native_live";
+    } else {
+        s_wf_last_row_backend = "lvgl_patch";
+    }
+
+    uint32_t cur_seq = 0, cur_ts = 0;
+    if (display_wait_fresh_te(&cur_seq, &cur_ts, 22)) {
+        if (s_wfs_target_seq != 0 && (int32_t)(cur_seq - s_wfs_target_seq) > 0) {
+            s_wfs_stats.skipped_targets += (uint32_t)(cur_seq - s_wfs_target_seq);
+        }
+        s_wfs_target_seq = cur_seq + 1U;
+    }
+
+    display_wait_flush_done();
+    wf_motion mot = (wf_motion)s_wfs_arb.dir;
+
+    const int band_lines = s_wfs_buf_lines;
+    const int num_bands = (LCD_H + band_lines - 1) / band_lines;
+    uint32_t f_start = 0, prev_done = 0;
+
+    for (int b = 0; b < num_bands; b++) {
+        int buf_id = b & 1;
+        uint16_t *dst = (uint16_t *)(buf_id == 0 ? buf1 : buf2);
+        while (display_buf_get_state(buf_id) == DISP_BUF_QUEUED) {
+            display_wait_flush_done();
+        }
+        int y = b * band_lines;
+        int rows = (y + band_lines <= LCD_H) ? band_lines : (LCD_H - y);
+        wf_slide_band(dst, (size_t)LCD_W * band_lines, src, nxt, mot, (unsigned)disp_px, (unsigned)y, (unsigned)rows);
+        if (use_native_row) {
+            wf_surface_t bsurf;
+            if (wf_surface_init(&bsurf, dst, (size_t)LCD_W * band_lines * sizeof(uint16_t),
+                                LCD_W, (int16_t)rows, LCD_W, WF_PX_RGB565_BE_SWAP, (int16_t)y)) {
+                wf_row_bright_state_t rst = {
+                    .brightness_pct = frame_bri,
+                    .rev = cur_rev,
+                    .translate_x = 0,
+                    .translate_y = cc_ty
+                };
+                wf_row_bright_render(&bsurf, &s_wf_font, &rst, &s_wf_bright_cache,
+                                     (s_wf_render_mode == WF_RENDER_HYBRID));
+            }
+        }
+        display_wait_flush_done();
+        uint32_t t_tx = (uint32_t)esp_timer_get_time();
+        if (b == 0) {
+            f_start = t_tx;
+            if (s_wfs_stats.first_band_us == 0) s_wfs_stats.first_band_us = t_tx;
+            if (sample_ts_us > 0 && t_tx >= sample_ts_us) {
+                uint32_t age = t_tx - sample_ts_us;
+                s_wfs_stats.last_sample_age_us = age;
+                s_wfs_stats.sum_sample_age_us += age;
+                s_wfs_stats.sample_age_cnt++;
+            }
+        } else if (prev_done > 0 && t_tx >= prev_done) {
+            uint32_t gap = t_tx - prev_done;
+            if (gap > s_wfs_stats.worst_gap_us) s_wfs_stats.worst_gap_us = gap;
+        }
+        display_draw_bitmap_async_tagged(0, (int16_t)y, dst, LCD_W, (int16_t)rows, 0, (uint16_t)b, (b == num_bands - 1));
+        prev_done = (uint32_t)esp_timer_get_time();
+    }
+    display_wait_flush_done();
+    uint32_t f_done = (uint32_t)esp_timer_get_time();
+    if (s_wfs_stats.f2l_cnt < WFS_STAT_CAP && f_start > 0 && f_done >= f_start) {
+        s_wfs_stats.f2l_us[s_wfs_stats.f2l_cnt++] = (f_done - f_start);
+    }
+    s_wfs_stats.unique_updates++;
+    if (s_wfs_stats.last_update_us > 0 && s_wfs_stats.inter_cnt < WFS_STAT_CAP && f_done >= s_wfs_stats.last_update_us) {
+        s_wfs_stats.inter_us[s_wfs_stats.inter_cnt++] = (f_done - s_wfs_stats.last_update_us);
+    }
+    s_wfs_stats.last_update_us = f_done;
 }
 
 static void my_touch_read_cb(lv_indev_drv_t *indev_drv, lv_indev_data_t *data) {
+    (void)indev_drv;
     uint16_t tx = 0, ty = 0;
-    bool pressed = touch_read(&tx, &ty);
+    uint32_t sample_ts_us = 0;
+    bool pressed = touch_read_ts(&tx, &ty, &sample_ts_us);
     data->point.x = (lv_coord_t)tx;
     data->point.y = (lv_coord_t)ty;
     if (ui_gesture_process_touch(pressed, (lv_coord_t)tx, (lv_coord_t)ty)) {
+        wfs_arb_abort(&s_wfs_arb, WFS_FB_INELIGIBLE_SCREEN, NULL);
         data->state = LV_INDEV_STATE_REL;
         return;
     }
+
+    if (s_wfs_arb.mode == WFS_MODE_CACHED) {
+        bool eligible = (!s_display_sleeping && !s_call_popup_show && !ui_apps_is_open() &&
+                         ui_scr_main && lv_scr_act() == ui_scr_main && lv_anim_count_running() == 0);
+        wfs_tile_t active_tile = wfs_active_tile();
+        bool notif_bottom = ui_notif_at_bottom();
+        uint8_t cmask = wfs_caches_mask();
+        bool cancel_lvgl = false;
+        if (wfs_arb_on_touch(&s_wfs_arb, pressed, (int16_t)tx, (int16_t)ty, sample_ts_us,
+                             eligible, active_tile, notif_bottom, cmask, &cancel_lvgl)) {
+            if (cancel_lvgl) {
+                if (s_touch_indev) lv_indev_reset(s_touch_indev, NULL);
+                s_wfs_target_seq = 0;
+                s_wfs_start_faults = display_get_tx_fault_count();
+                wfs_stats_begin(true, sample_ts_us);
+            }
+            data->state = LV_INDEV_STATE_REL;
+            return;
+        }
+    } else if (ui_main_tileview && !ui_apps_is_open() && ui_scr_main && lv_scr_act() == ui_scr_main) {
+        if (!s_wfs_stats.live_was_pressed && pressed) {
+            s_wfs_stats.live_was_pressed = true;
+            s_wfs_stats.live_saw_release = false;
+            wfs_stats_begin(false, sample_ts_us);
+            s_wfs_stats.live_was_pressed = true;
+        } else if (s_wfs_stats.live_was_pressed && !pressed) {
+            s_wfs_stats.live_was_pressed = false;
+            s_wfs_stats.live_saw_release = true;
+            s_wfs_stats.release_us = sample_ts_us;
+        }
+    }
+
     data->state = pressed ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
 
     static bool s_was_pressed = false;
@@ -567,6 +1104,8 @@ static void run_attribution_audit(void) {
 }
 
 
+static void wfs_run_row_benchmark(void);
+
 static void lvgl_display_task(void *pvParameters) {
     ESP_LOGI(TAG, "LVGL Display Task started on Core %d (Full-Frame PSRAM @ 60 FPS)", xPortGetCoreID());
     int64_t fps_last_time = esp_timer_get_time();
@@ -595,6 +1134,111 @@ static void lvgl_display_task(void *pvParameters) {
                 s_lvgl_parked = false;
             } else {
                 vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            continue;
+        }
+
+        if (s_wfs_req_status) {
+            s_wfs_req_status = false;
+            ui_wf_swipe_print_status();
+        }
+        if (s_wf_req_render_status) {
+            s_wf_req_render_status = false;
+            ui_wf_render_print_status();
+        }
+        if (s_wf_req_render_bench && !wfs_arb_is_busy(&s_wfs_arb)) {
+            s_wf_req_render_bench = false;
+            wfs_run_row_benchmark();
+        }
+        int req_rmode = (s_wf_req_render_mode >= 0) ? s_wf_req_render_mode : s_wfs_req_mode;
+        if (req_rmode >= 0 && !wfs_arb_is_busy(&s_wfs_arb)) {
+            s_wf_req_render_mode = -1;
+            s_wfs_req_mode = -1;
+            if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                s_wf_render_mode = (wf_render_mode_t)req_rmode;
+                if (req_rmode == WF_RENDER_LVGL) {
+                    wfs_arb_set_mode(&s_wfs_arb, WFS_MODE_LIVE);
+                    wfs_free_caches();
+                    if (s_wf_bright_cache_buf) { free(s_wf_bright_cache_buf); s_wf_bright_cache_buf = NULL; }
+                    wf_row_bright_cache_init(&s_wf_bright_cache, NULL, 0);
+                    s_wf_last_row_backend = "lvgl_live";
+                } else {
+                    wfs_arb_set_mode(&s_wfs_arb, WFS_MODE_CACHED);
+                    if (req_rmode == WF_RENDER_HYBRID) wfs_ensure_bright_cache_buf();
+                    for (int i = 0; i < WFS_TILE_COUNT; i++) s_wfs_dirty[i] = true;
+                    wfs_warm_caches_if_idle();
+                    s_wf_last_row_backend = (req_rmode == WF_RENDER_HYBRID) ? "native_hybrid" :
+                                            ((req_rmode == WF_RENDER_NATIVE) ? "native_live" : "lvgl_patch");
+                }
+                xSemaphoreGive(lvgl_mutex);
+                printf("[WFRENDER] Mode set to %s (mask=0x%02X, hybrid_buf=%d)\n",
+                       wf_render_mode_name(s_wf_render_mode), wfs_caches_mask(),
+                       s_wf_bright_cache_buf ? 1 : 0);
+                fflush(stdout);
+            }
+        }
+
+        if (wfs_arb_is_busy(&s_wfs_arb)) {
+            wfs_fallback_t abort_fb = WFS_FB_NONE;
+            if (s_display_sleeping || s_home_pending) abort_fb = WFS_FB_ABORTED_SLEEP;
+            else if (s_call_popup_show) abort_fb = WFS_FB_ABORTED_CALL;
+            else if (display_get_tx_fault_count() > s_wfs_start_faults) abort_fb = WFS_FB_ABORTED_FAULT;
+            else if (ui_apps_is_open() || !ui_scr_main || lv_scr_act() != ui_scr_main) abort_fb = WFS_FB_INELIGIBLE_SCREEN;
+
+            if (abort_fb != WFS_FB_NONE) {
+                wfs_tile_t restore_tile = WFS_TILE_HOME;
+                uint8_t rc = 1, rr = 1;
+                wfs_arb_abort(&s_wfs_arb, abort_fb, &restore_tile);
+                wfs_tile_col_row(restore_tile, &rc, &rr);
+                display_wait_flush_done();
+                if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                    if (ui_main_tileview && !ui_apps_is_open()) {
+                        lv_obj_set_tile_id(ui_main_tileview, rc, rr, LV_ANIM_OFF);
+                        if (rr == 1) cur_h_tile_idx = rc;
+                    }
+                    if (ui_scr_main) lv_obj_invalidate(ui_scr_main);
+                    xSemaphoreGive(lvgl_mutex);
+                }
+                s_wfs_stats.settle_done_us = (uint32_t)esp_timer_get_time();
+                wfs_print_drag_report("aborted");
+                continue;
+            }
+
+            uint16_t tx = 0, ty = 0;
+            uint32_t ts_us = 0;
+            bool pressed = touch_read_ts(&tx, &ty, &ts_us);
+            bool prev_drag = (s_wfs_arb.state == WFS_DRAGGING);
+            wfs_arb_on_touch(&s_wfs_arb, pressed, (int16_t)tx, (int16_t)ty, ts_us,
+                             true, s_wfs_arb.origin_tile, true, 0x1F, NULL);
+            if (prev_drag && s_wfs_arb.state == WFS_SETTLING) {
+                s_wfs_stats.release_us = (uint32_t)esp_timer_get_time();
+            }
+
+            int16_t disp_px = 0;
+            bool finished = false;
+            wfs_tile_t final_tile = WFS_TILE_HOME;
+            if (wfs_arb_step_frame(&s_wfs_arb, (uint32_t)esp_timer_get_time(), &disp_px, &finished, &final_tile)) {
+                wfs_render_band_frame(disp_px, ts_us);
+            } else if (!finished) {
+                if (s_wfs_arb.state == WFS_DRAGGING) s_wfs_stats.stationary_holds++;
+                vTaskDelay(pdMS_TO_TICKS(2));
+            }
+
+            if (finished) {
+                uint8_t fc = 1, fr = 1;
+                wfs_tile_col_row(final_tile, &fc, &fr);
+                display_wait_flush_done();
+                if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+                    if (ui_main_tileview) {
+                        lv_obj_set_tile_id(ui_main_tileview, fc, fr, LV_ANIM_OFF);
+                        if (fr == 1) cur_h_tile_idx = fc;
+                    }
+                    lv_obj_invalidate(lv_scr_act());
+                    lv_refr_now(NULL);
+                    xSemaphoreGive(lvgl_mutex);
+                }
+                s_wfs_stats.settle_done_us = (uint32_t)esp_timer_get_time();
+                wfs_print_drag_report(s_wfs_arb.settle_commit ? "commit" : "cancel");
             }
             continue;
         }
@@ -635,6 +1279,32 @@ static void lvgl_display_task(void *pvParameters) {
 #if WF_FRAME_TRACE
             wf_trace_post_handler(frame_dt);
 #endif
+            if (s_wfs_stats.active && !s_wfs_stats.is_cached && ui_main_tileview) {
+                int16_t sx = lv_obj_get_scroll_x(ui_main_tileview);
+                uint32_t now_us = (uint32_t)t1;
+                if (sx != s_wfs_stats.live_last_scroll_x) {
+                    s_wfs_stats.live_last_scroll_x = sx;
+                    if (s_wfs_stats.first_band_us == 0) s_wfs_stats.first_band_us = now_us;
+                    s_wfs_stats.unique_updates++;
+                    if (s_wfs_stats.last_update_us > 0 && s_wfs_stats.inter_cnt < WFS_STAT_CAP) {
+                        s_wfs_stats.inter_us[s_wfs_stats.inter_cnt++] = (now_us - s_wfs_stats.last_update_us);
+                    }
+                    s_wfs_stats.last_update_us = now_us;
+                } else if (s_wfs_stats.live_was_pressed) {
+                    s_wfs_stats.stationary_holds++;
+                }
+                if (s_wfs_stats.live_saw_release && lv_anim_count_running() == 0) {
+                    s_wfs_stats.settle_done_us = now_us;
+                    if (s_wfs_stats.unique_updates > 0) {
+                        wfs_print_drag_report("native");
+                    } else {
+                        s_wfs_stats.active = false;
+                    }
+                }
+            }
+            if (s_wfs_arb.mode == WFS_MODE_CACHED && delay_ms > 0) {
+                wfs_warm_caches_if_idle();
+            }
 
             int64_t now = esp_timer_get_time();
 
@@ -760,12 +1430,11 @@ static void bright_slider_event_cb(lv_event_t *e) {
     lv_obj_t *slider = lv_event_get_target(e);
     if (slider) {
         int32_t val = lv_slider_get_value(slider);
-        static int32_t s_last_val = -1;
-        if (val == s_last_val) return;
-        s_last_val = val;
+        if (val < 10) val = 10;
+        if (val > 100) val = 100;
+        if (val == (int32_t)dm_get_brightness_pct()) return;
 
-        // Map 0..100% to 15..255 to keep safe minimum visible brightness
-        uint8_t d_bright = (uint8_t)(15 + ((val * (255 - 15)) / 100));
+        uint8_t d_bright = dm_bright_pct_to_hw((uint8_t)val);
         display_set_brightness(d_bright);
         dm_set_brightness_pct((uint8_t)val);
         pwr_set_active_brightness(d_bright);
@@ -847,12 +1516,23 @@ void ui_integration_init(void) {
     disp_drv.ver_res = LCD_H;
     disp_drv.flush_cb = my_disp_flush;
     disp_drv.rounder_cb = my_rounder_cb; // Force 2-pixel aligned dirty areas
+    s_wfs_buf_lines = lines;
+    display_buf_register(0, buf1);
+    display_buf_register(1, buf2);
+    wfs_arb_init(&s_wfs_arb);
+    wfs_arb_set_mode(&s_wfs_arb, WFS_MODE_CACHED);
+    s_wf_render_mode = WF_RENDER_CACHED;
 #if WF_FRAME_TRACE
     s_wf_actual_buf_lines = lines;
+    display_set_flush_ready_cb(wf_on_flush_ready);
+    disp_drv.wait_cb = my_disp_wait_cb;
     disp_drv.render_start_cb = wf_render_start_cb;
     s_wf_rec_buf = (wf_refresh_rec_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(wf_refresh_rec_t), MALLOC_CAP_SPIRAM);
     s_wf_inter_buf = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
-    wf_trace_acct_init(&s_wf_acct, s_wf_rec_buf, s_wf_inter_buf, (s_wf_rec_buf && s_wf_inter_buf) ? WF_TRACE_MAX_RECORDS : 0);
+    s_wf_band_buf = (wf_band_rec_t *)heap_caps_malloc(WF_BAND_TRACE_CAP * sizeof(wf_band_rec_t), MALLOC_CAP_SPIRAM);
+    wf_trace_acct_init(&s_wf_acct, s_wf_rec_buf, s_wf_inter_buf,
+                       (s_wf_rec_buf && s_wf_inter_buf) ? WF_TRACE_MAX_RECORDS : 0,
+                       s_wf_band_buf, s_wf_band_buf ? WF_BAND_TRACE_CAP : 0);
     display_set_tx_result_cb(wf_on_tx_result);
 #endif
     disp_drv.draw_buf = &draw_buf;
@@ -867,18 +1547,22 @@ void ui_integration_init(void) {
     indev_drv.type = LV_INDEV_TYPE_POINTER;
     indev_drv.read_cb = my_touch_read_cb;
     indev_drv.long_press_time = 800;
-    lv_indev_drv_register(&indev_drv);
+    s_touch_indev = lv_indev_drv_register(&indev_drv);
 
     // 6. Initialize Watch OS v2 UI (6 Watchfaces + 5-Tile Core + Lazy Sub-Apps)
     ui_init();
     ui_aod_init();
+    wf_adapter_init_font_inter_med_28(&s_wf_font);
 
     // 7. Bind Control Center Brightness Slider (ui_cc_bright_slider)
     if (ui_cc_bright_slider) {
-        lv_slider_set_range(ui_cc_bright_slider, 0, 100);
-        lv_slider_set_value(ui_cc_bright_slider, 80, LV_ANIM_OFF);
+        uint8_t boot_bri = dm_get_brightness_pct();
+        uint8_t boot_hw = dm_bright_pct_to_hw(boot_bri);
+        lv_slider_set_range(ui_cc_bright_slider, 10, 100);
+        lv_slider_set_value(ui_cc_bright_slider, boot_bri, LV_ANIM_OFF);
         lv_obj_add_event_cb(ui_cc_bright_slider, bright_slider_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
-        display_set_brightness(210); // Initial 80% brightness
+        display_set_brightness(boot_hw);
+        pwr_set_active_brightness(boot_hw);
     }
 
     // 9. Floating FPS Counter removed for clean production UI
@@ -940,6 +1624,7 @@ void ui_update_time(uint8_t hour, uint8_t min, uint8_t sec, const char *date_str
         s_last_m = min;
         s_last_s = sec;
         ui_wf_update_time(hour, min, sec, s_last_date);
+        s_wfs_dirty[WFS_TILE_HOME] = true;
     }
 
     ui_lvgl_unlock();
@@ -957,6 +1642,10 @@ void ui_update_battery(float voltage, float percentage, bool is_charging) {
     s_cur_batt = pct_i;
     ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, ble_manager_is_connected());
     ui_core_refresh_live();
+    s_wfs_dirty[WFS_TILE_HOME] = true;
+    s_wfs_dirty[WFS_TILE_WIDGETS] = true;
+    s_wfs_dirty[WFS_TILE_NOTIF] = true;
+    s_wfs_dirty[WFS_TILE_CC] = true;
     ui_lvgl_unlock();
 }
 
@@ -969,6 +1658,10 @@ void ui_update_health(uint32_t steps, uint16_t bpm, uint8_t spo2, uint16_t co2) 
     s_cur_bpm = bpm;
     ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, ble_manager_is_connected());
     ui_core_refresh_live();
+    s_wfs_dirty[WFS_TILE_HOME] = true;
+    s_wfs_dirty[WFS_TILE_WIDGETS] = true;
+    s_wfs_dirty[WFS_TILE_NOTIF] = true;
+    s_wfs_dirty[WFS_TILE_CC] = true;
     ui_lvgl_unlock();
 }
 
@@ -1301,28 +1994,51 @@ void ui_update_wifi_scan_results(uint16_t count, const void *ap_list_ptr) {
 
 #if WF_FRAME_TRACE
 static void wf_print_summary(const wf_trace_summary_t *s) {
-    printf("[WFTRACE][%s] dur=%.1fms start=%lu sub=%lu done=%lu fail=%lu full=%lu part=%lu y0=%lu bands=%lu px=%llu\n",
-           wf_workload_name(s->workload), s->active_duration_us / 1000.0,
+    printf("[WFTRACE][%s][own=%d fresh=%d] dur=%.1fms start=%lu sub=%lu done=%lu fail=%lu full=%lu part=%lu y0=%lu bands=%lu px=%llu\n",
+           wf_workload_name(s->workload), s_wf_ownership_en ? 1 : 0, s_wf_fresh_edge_en ? 1 : 0,
+           s->active_duration_us / 1000.0,
            (unsigned long)s->started_refreshes, (unsigned long)s->submitted_refreshes,
            (unsigned long)s->completed_refreshes, (unsigned long)s->failed_refreshes,
            (unsigned long)s->full_refreshes, (unsigned long)s->partial_refreshes,
            (unsigned long)s->y0_flush_count, (unsigned long)s->total_bands,
            (unsigned long long)s->total_pixels);
-    printf("  FPS=%.2f TE(n=%lu avg=%luus min=%lu max=%lu gaps=%lu wake=%lu) drop=%lu ovr=%lu tmo=%lu\n",
+    printf("  FPS=%.2f TE(n=%lu avg=%luus min=%lu max=%lu gaps=%lu wake=%lu) misses=%lu drop=%lu b_trunc=%lu tmo=%lu faults=%lu\n",
            s->tagged_fps, (unsigned long)s->te_samples, (unsigned long)s->te_avg_us,
            (unsigned long)s->te_min_us, (unsigned long)s->te_max_us,
            (unsigned long)s->te_gaps, (unsigned long)s->te_wake_gaps,
-           (unsigned long)s->dropped_records, (unsigned long)s->overwritten_records,
-           (unsigned long)s->timeout_count);
+           (unsigned long)s->target_misses, (unsigned long)s->dropped_records,
+           (unsigned long)s->band_truncated, (unsigned long)s->timeout_count,
+           (unsigned long)display_get_tx_fault_count());
     printf("  inter(us) p50=%lu p95=%lu p99=%lu max=%lu | r2d(us) p50=%lu p95=%lu p99=%lu max=%lu\n",
            (unsigned long)s->inter_p50_us, (unsigned long)s->inter_p95_us,
            (unsigned long)s->inter_p99_us, (unsigned long)s->inter_max_us,
            (unsigned long)s->r2d_p50_us, (unsigned long)s->r2d_p95_us,
            (unsigned long)s->r2d_p99_us, (unsigned long)s->r2d_max_us);
-    printf("  sums(us): te_wait=%lu queue=%lu dma_span=%lu buf_wait=%lu | est_handler_res_avg=%luus\n",
+    printf("  f2l(us) p50=%lu p95=%lu max=%lu | worst_gap=%luus | phase=[%lu..%lu]us\n",
+           (unsigned long)s->f2l_p50_us, (unsigned long)s->f2l_p95_us, (unsigned long)s->f2l_max_us,
+           (unsigned long)s->worst_gap_us, (unsigned long)s->phase_min_us, (unsigned long)s->phase_max_us);
+    printf("  sums(us): te_wait=%lu queue=%lu dma_sum=%lu buf_wait=%lu | est_handler_res_avg=%luus\n",
            (unsigned long)s->te_wait_sum_us, (unsigned long)s->queue_sum_us,
            (unsigned long)s->dma_span_sum_us, (unsigned long)s->buf_wait_sum_us,
            (unsigned long)s->handler_res_avg_us);
+    fflush(stdout);
+}
+
+static void wf_print_bands(void) {
+    printf("=== WFTRACE BAND LOG (%zu / %zu, truncated=%lu) ===\n",
+           s_wf_acct.band_cnt, s_wf_acct.band_cap, (unsigned long)s_wf_acct.band_truncated);
+    size_t limit = (s_wf_acct.band_cnt > 42) ? 42 : s_wf_acct.band_cnt;
+    for (size_t i = 0; i < limit; i++) {
+        const wf_band_rec_t *b = &s_wf_acct.bands[i];
+        uint32_t dur = (b->tx_end_us >= b->tx_start_us) ? (b->tx_end_us - b->tx_start_us) : 0;
+        uint32_t phase = (uint32_t)(b->tx_start_us - b->te_ts_at_launch);
+        printf("  r=%lu b=%u buf=%d [%d,%d..%d,%d] te=%lu/%lu ph=%luus dur=%luus gap=%luus late=%d ret=%u\n",
+               (unsigned long)b->refresh_id, (unsigned)b->band_idx, (int)b->buf_id,
+               b->x1, b->y1, b->x2, b->y2,
+               (unsigned long)b->te_seq_at_launch, (unsigned long)b->target_te_seq,
+               (unsigned long)phase, (unsigned long)dur,
+               (unsigned long)b->inter_band_gap_us, b->late_start ? 1 : 0, (unsigned)b->te_wait_ret);
+    }
     fflush(stdout);
 }
 
@@ -1337,6 +2053,9 @@ static void wf_print_dump(void) {
            0,
 #endif
            s_wf_actual_buf_lines, display_get_spi_freq_khz());
+    printf("Mode: own=%d fresh=%d prep_delay=%luus | Faults=%lu\n",
+           s_wf_ownership_en ? 1 : 0, s_wf_fresh_edge_en ? 1 : 0,
+           (unsigned long)s_wf_prep_delay_us, (unsigned long)display_get_tx_fault_count());
     printf("Internal Free=%zu Min=%zu MaxBlk=%zu | DMA Free=%zu MaxBlk=%zu | PSRAM Free=%zu Min=%zu MaxBlk=%zu\n",
            heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
@@ -1346,11 +2065,117 @@ static void wf_print_dump(void) {
            heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
            heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
-    for (int i = 1; i <= 4; i++) {
+    for (int i = 1; i <= 6; i++) {
         if (s_wf_has_summary[i]) wf_print_summary(&s_wf_last_summary[i]);
     }
     printf("=====================================\n");
     fflush(stdout);
+}
+
+static inline uint16_t wf_swap565(uint16_t c) {
+    return (uint16_t)((c >> 8) | (c << 8));
+}
+
+static void wf_fill_prep_pattern(uint16_t *img, int bar_x) {
+    const uint16_t bg = 0x0000;
+    const uint16_t bar = wf_swap565(0xFFFF);
+    const uint16_t diag = wf_swap565(0xFD20); // Orange
+    const uint16_t mark = wf_swap565(0x07E0); // Green top/bottom markers
+    for (int y = 0; y < LCD_H; y++) {
+        uint16_t *row = img + y * LCD_W;
+        for (int x = 0; x < LCD_W; x++) {
+            uint16_t c = bg;
+            if (x >= bar_x && x < bar_x + 28) c = bar;
+            int dx = (y * LCD_W) / LCD_H;
+            if (abs(x - dx) <= 2) c = diag;
+            if ((y < 12 || y >= LCD_H - 12) && (x % 40 < 20)) c = mark;
+            row[x] = c;
+        }
+    }
+}
+
+static void wf_run_prepared_test(bool is_60hz) {
+    size_t img_bytes = (size_t)LCD_W * LCD_H * sizeof(uint16_t);
+    uint16_t *prep_a = (uint16_t *)heap_caps_malloc(img_bytes, MALLOC_CAP_SPIRAM);
+    uint16_t *prep_b = (uint16_t *)heap_caps_malloc(img_bytes, MALLOC_CAP_SPIRAM);
+    if (!prep_a || !prep_b || !buf1 || !buf2 || s_wf_actual_buf_lines <= 0) {
+        printf("[WFTRACE] PREP alloc failed (PSRAM free=%zu)\n", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        if (prep_a) free(prep_a);
+        if (prep_b) free(prep_b);
+        return;
+    }
+    wf_fill_prep_pattern(prep_a, 80);
+    wf_fill_prep_pattern(prep_b, 260);
+    display_wait_flush_done();
+
+    wf_workload_t wl = is_60hz ? WF_WL_PREP60 : WF_WL_PREP30;
+    wf_trace_acct_begin(&s_wf_acct, wl, (uint32_t)esp_timer_get_time());
+    uint32_t te_step = is_60hz ? 1U : 2U;
+    uint32_t target_seq = 0, te_ts = 0;
+    display_get_te_snapshot(&target_seq, &te_ts);
+    target_seq += te_step;
+
+    const int num_frames = is_60hz ? 120 : 60;
+    const int band_lines = s_wf_actual_buf_lines;
+    const int num_bands = (LCD_H + band_lines - 1) / band_lines;
+
+    for (int f = 0; f < num_frames; f++) {
+        uint32_t cur_seq = 0, cur_ts = 0;
+        bool te_ok = display_wait_fresh_te(&cur_seq, &cur_ts, 35);
+        while (te_ok && (int32_t)(cur_seq - target_seq) < 0) {
+            te_ok = display_wait_fresh_te(&cur_seq, &cur_ts, 25);
+        }
+        if ((int32_t)(cur_seq - target_seq) > 0) {
+            s_wf_acct.target_misses += (uint32_t)(cur_seq - target_seq);
+        }
+        target_seq = cur_seq + te_step;
+        if (s_wf_prep_delay_us > 0) {
+            esp_rom_delay_us(s_wf_prep_delay_us);
+        }
+        wf_trace_on_te_sample(&s_wf_acct, cur_seq, cur_ts);
+
+        uint32_t rid = wf_trace_on_render_start(&s_wf_acct, (uint32_t)esp_timer_get_time());
+        unsigned progress = (unsigned)((f * 14) % WF_W);
+        for (int b = 0; b < num_bands; b++) {
+            int buf_id = b & 1;
+            uint16_t *dst = (uint16_t *)(buf_id == 0 ? buf1 : buf2);
+            uint32_t t_w0 = (uint32_t)esp_timer_get_time();
+            while (display_buf_get_state(buf_id) == DISP_BUF_QUEUED) {
+                display_wait_flush_done();
+            }
+            int y = b * band_lines;
+            int rows = (y + band_lines <= LCD_H) ? band_lines : (LCD_H - y);
+            wf_slide_band(dst, (size_t)LCD_W * band_lines, prep_a, prep_b, WF_LEFT, progress, (unsigned)y, (unsigned)rows);
+            display_wait_flush_done();
+            uint32_t buf_wait = (uint32_t)esp_timer_get_time() - t_w0;
+            uint32_t tx_start = (uint32_t)esp_timer_get_time();
+            bool is_last = (b == num_bands - 1);
+            display_draw_bitmap_async_tagged(0, (int16_t)y, dst, LCD_W, (int16_t)rows, rid, (uint16_t)b, is_last);
+            wf_trace_on_band_submit(&s_wf_acct, rid, (uint16_t)b, (int8_t)buf_id,
+                                    0, (int16_t)y, LCD_W - 1, (int16_t)(y + rows - 1),
+                                    is_last, te_ok, 0, target_seq - te_step, cur_seq, cur_ts,
+                                    buf_wait, display_get_last_spi_cmd_time_us() + display_get_last_queue_block_time_us(),
+                                    tx_start, (uint32_t)esp_timer_get_time());
+        }
+        display_wait_flush_done();
+        wf_trace_on_render_end(&s_wf_acct, rid, (uint32_t)esp_timer_get_time() - s_wf_acct.records[s_wf_acct.record_cnt - 1].render_start_us);
+    }
+
+    display_wait_flush_done();
+    wf_trace_acct_end(&s_wf_acct, (uint32_t)esp_timer_get_time());
+    free(prep_a);
+    free(prep_b);
+    lv_obj_invalidate(lv_scr_act());
+
+    uint32_t *scr_r2d = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    uint32_t *scr_int = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    uint32_t *scr_f2l = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    wf_trace_summarize(&s_wf_acct, &s_wf_last_summary[wl], scr_r2d, scr_int, scr_f2l);
+    s_wf_has_summary[wl] = true;
+    if (scr_r2d) free(scr_r2d);
+    if (scr_int) free(scr_int);
+    if (scr_f2l) free(scr_f2l);
+    wf_print_summary(&s_wf_last_summary[wl]);
 }
 
 static void wf_trace_pre_handler(void) {
@@ -1358,9 +2183,17 @@ static void wf_trace_pre_handler(void) {
         s_wf_req_dump = false;
         wf_print_dump();
     }
+    if (s_wf_req_bands) {
+        s_wf_req_bands = false;
+        wf_print_bands();
+    }
     if (!s_wf_acct.active && s_wf_req_wl != WF_WL_NONE) {
         wf_workload_t wl = s_wf_req_wl;
         s_wf_req_wl = WF_WL_NONE;
+        if (wl == WF_WL_PREP30 || wl == WF_WL_PREP60) {
+            wf_run_prepared_test(wl == WF_WL_PREP60);
+            return;
+        }
         if (ui_main_tileview && wl == WF_WL_SWEEP) {
             lv_obj_set_tile_id(ui_main_tileview, 1, 1, LV_ANIM_OFF);
             lv_refr_now(NULL);
@@ -1370,7 +2203,8 @@ static void wf_trace_pre_handler(void) {
         s_wf_wl_last_step_ms = s_wf_wl_start_ms;
         s_wf_wl_step = 0;
         wf_trace_acct_begin(&s_wf_acct, wl, (uint32_t)esp_timer_get_time());
-        printf("[WFTRACE] Started workload: %s\n", wf_workload_name(wl));
+        printf("[WFTRACE] Started workload: %s (own=%d fresh=%d)\n",
+               wf_workload_name(wl), s_wf_ownership_en ? 1 : 0, s_wf_fresh_edge_en ? 1 : 0);
         fflush(stdout);
     }
     if (!s_wf_acct.active) return;
@@ -1397,6 +2231,9 @@ static void wf_trace_pre_handler(void) {
 }
 
 static void wf_trace_post_handler(uint32_t frame_dt) {
+    if (s_wf_ownership_en) {
+        display_wait_flush_done(); // Final reap after refresh so lv_disp_flush_ready is always balanced
+    }
     if (!s_wf_acct.active) return;
     if (s_wf_cur_refresh_id != 0) {
         wf_trace_on_render_end(&s_wf_acct, s_wf_cur_refresh_id, frame_dt);
@@ -1418,10 +2255,12 @@ static void wf_trace_post_handler(uint32_t frame_dt) {
         wf_workload_t wl = s_wf_acct.workload;
         uint32_t *scr_r2d = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
         uint32_t *scr_int = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
-        wf_trace_summarize(&s_wf_acct, &s_wf_last_summary[wl], scr_r2d, scr_int);
+        uint32_t *scr_f2l = (uint32_t *)heap_caps_malloc(WF_TRACE_MAX_RECORDS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+        wf_trace_summarize(&s_wf_acct, &s_wf_last_summary[wl], scr_r2d, scr_int, scr_f2l);
         s_wf_has_summary[wl] = true;
         if (scr_r2d) free(scr_r2d);
         if (scr_int) free(scr_int);
+        if (scr_f2l) free(scr_f2l);
         wf_print_summary(&s_wf_last_summary[wl]);
     }
 }
@@ -1432,6 +2271,13 @@ bool ui_wf_trace_request(const char *cmd) {
     else if (strcmp(cmd, "sweep") == 0) s_wf_req_wl = WF_WL_SWEEP;
     else if (strcmp(cmd, "lower") == 0) s_wf_req_wl = WF_WL_LOWER;
     else if (strcmp(cmd, "multi") == 0) s_wf_req_wl = WF_WL_MULTI;
+    else if (strcmp(cmd, "prep30") == 0) s_wf_req_wl = WF_WL_PREP30;
+    else if (strcmp(cmd, "prep60") == 0) s_wf_req_wl = WF_WL_PREP60;
+    else if (strncmp(cmd, "delay ", 6) == 0) { s_wf_prep_delay_us = (uint32_t)atoi(cmd + 6); }
+    else if (strcmp(cmd, "mode orig") == 0) { s_wf_ownership_en = false; s_wf_fresh_edge_en = false; }
+    else if (strcmp(cmd, "mode own") == 0) { s_wf_ownership_en = true; s_wf_fresh_edge_en = false; }
+    else if (strcmp(cmd, "mode fresh") == 0) { s_wf_ownership_en = true; s_wf_fresh_edge_en = true; }
+    else if (strcmp(cmd, "bands") == 0) s_wf_req_bands = true;
     else if (strcmp(cmd, "dump") == 0) s_wf_req_dump = true;
     else if (strcmp(cmd, "status") == 0) ui_wf_trace_print_status();
     else return false;
@@ -1439,13 +2285,199 @@ bool ui_wf_trace_request(const char *cmd) {
 }
 
 void ui_wf_trace_print_status(void) {
-    printf("[WFTRACE] enabled=1 active=%d wl=%s records=%zu\n",
-           s_wf_acct.active ? 1 : 0, wf_workload_name(s_wf_acct.workload), s_wf_acct.record_cnt);
+    printf("[WFTRACE] enabled=1 own=%d fresh=%d delay=%luus active=%d wl=%s records=%zu bands=%zu\n",
+           s_wf_ownership_en ? 1 : 0, s_wf_fresh_edge_en ? 1 : 0, (unsigned long)s_wf_prep_delay_us,
+           s_wf_acct.active ? 1 : 0, wf_workload_name(s_wf_acct.workload),
+           s_wf_acct.record_cnt, s_wf_acct.band_cnt);
     fflush(stdout);
 }
 #else
 bool ui_wf_trace_request(const char *cmd) { (void)cmd; return false; }
 void ui_wf_trace_print_status(void) { printf("[WFTRACE] enabled=0\n"); fflush(stdout); }
 #endif
+
+static void wfs_run_row_benchmark(void) {
+    wf_render_mode_t saved_mode = s_wf_render_mode;
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
+
+    wfs_ensure_caches();
+    wfs_ensure_bright_cache_buf();
+    size_t row_bytes = (size_t)WF_BRIGHT_ROW_W * WF_BRIGHT_ROW_H * sizeof(uint16_t);
+    uint16_t *scratch = (uint16_t *)heap_caps_malloc(row_bytes, MALLOC_CAP_SPIRAM);
+    if (!scratch || !s_wfs_cache[WFS_TILE_CC]) {
+        if (scratch) free(scratch);
+        xSemaphoreGive(lvgl_mutex);
+        printf("[WFRENDER][BENCH] PSRAM alloc failed\n");
+        fflush(stdout);
+        return;
+    }
+
+    /* 1. LVGL row patch benchmark (unchanged + changing) */
+    s_wfs_cache_valid[WFS_TILE_CC] = true;
+    uint32_t t0 = (uint32_t)esp_timer_get_time();
+    wfs_patch_cc_bright_row();
+    uint32_t lvgl_first_us = (uint32_t)esp_timer_get_time() - t0;
+    uint32_t lvgl_sum_us = 0;
+    for (int i = 0; i < 20; i++) {
+        uint32_t ta = (uint32_t)esp_timer_get_time();
+        wfs_patch_cc_bright_row();
+        lvgl_sum_us += (uint32_t)esp_timer_get_time() - ta;
+    }
+
+    /* 2. Native uncached benchmark */
+    wf_surface_t rs;
+    wf_surface_init(&rs, scratch, row_bytes, WF_BRIGHT_ROW_W, WF_BRIGHT_ROW_H,
+                    WF_BRIGHT_ROW_W, WF_PX_RGB565_BE_SWAP, WF_BRIGHT_ROW_Y);
+    wf_row_bright_state_t st = { .brightness_pct = 66, .rev = 1, .translate_x = 0, .translate_y = 0 };
+    t0 = (uint32_t)esp_timer_get_time();
+    wf_row_bright_render(&rs, &s_wf_font, &st, NULL, false);
+    uint32_t nat_first_us = (uint32_t)esp_timer_get_time() - t0;
+    uint32_t nat_unch_us = 0, nat_chg_us = 0;
+    for (int i = 0; i < 20; i++) {
+        uint32_t ta = (uint32_t)esp_timer_get_time();
+        wf_row_bright_render(&rs, &s_wf_font, &st, NULL, false);
+        nat_unch_us += (uint32_t)esp_timer_get_time() - ta;
+    }
+    const uint8_t seq[3] = { 100, 66, 80 };
+    for (int i = 0; i < 20; i++) {
+        st.brightness_pct = seq[i % 3];
+        uint32_t ta = (uint32_t)esp_timer_get_time();
+        wf_row_bright_render(&rs, &s_wf_font, &st, NULL, false);
+        nat_chg_us += (uint32_t)esp_timer_get_time() - ta;
+    }
+
+    /* 3. Native hybrid benchmark */
+    wf_row_bright_cache_invalidate(&s_wf_bright_cache);
+    uint32_t reb_0 = s_wf_bright_cache.rebuilds;
+    uint64_t bc_0 = s_wf_bright_cache.bytes_copied;
+    st.brightness_pct = 66;
+    t0 = (uint32_t)esp_timer_get_time();
+    wf_row_bright_render(&rs, &s_wf_font, &st, &s_wf_bright_cache, true);
+    uint32_t hyb_first_us = (uint32_t)esp_timer_get_time() - t0;
+    uint32_t hyb_unch_us = 0, hyb_chg_us = 0;
+    for (int i = 0; i < 20; i++) {
+        uint32_t ta = (uint32_t)esp_timer_get_time();
+        wf_row_bright_render(&rs, &s_wf_font, &st, &s_wf_bright_cache, true);
+        hyb_unch_us += (uint32_t)esp_timer_get_time() - ta;
+    }
+    for (int i = 0; i < 20; i++) {
+        st.brightness_pct = seq[i % 3];
+        uint32_t ta = (uint32_t)esp_timer_get_time();
+        wf_row_bright_render(&rs, &s_wf_font, &st, &s_wf_bright_cache, true);
+        hyb_chg_us += (uint32_t)esp_timer_get_time() - ta;
+    }
+    uint32_t hyb_rebuilds = s_wf_bright_cache.rebuilds - reb_0;
+    uint64_t hyb_bytes = s_wf_bright_cache.bytes_copied - bc_0;
+
+    free(scratch);
+    s_wf_render_mode = saved_mode;
+    xSemaphoreGive(lvgl_mutex);
+
+    printf("[WFRENDER][BENCH] Row 410x52 (20 iters each, entry=%s restored):\n", wf_render_mode_name(saved_mode));
+    printf("  lvgl_patch   : first=%luus warm_avg=%luus\n",
+           (unsigned long)lvgl_first_us, (unsigned long)(lvgl_sum_us / 20U));
+    printf("  native_live  : first=%luus unch_avg=%luus chg_avg=%luus\n",
+           (unsigned long)nat_first_us, (unsigned long)(nat_unch_us / 20U), (unsigned long)(nat_chg_us / 20U));
+    printf("  native_hybrid: first=%luus unch_avg=%luus chg_avg=%luus rebuilds=%lu bytes_copied=%llu\n",
+           (unsigned long)hyb_first_us, (unsigned long)(hyb_unch_us / 20U), (unsigned long)(hyb_chg_us / 20U),
+           (unsigned long)hyb_rebuilds, (unsigned long long)hyb_bytes);
+    fflush(stdout);
+}
+
+bool ui_wf_swipe_request(const char *cmd) {
+    if (!cmd) return false;
+    if (strcmp(cmd, "live") == 0) {
+        if (wfs_arb_is_busy(&s_wfs_arb)) return false;
+        s_wfs_req_mode = WF_RENDER_LVGL;
+        return true;
+    }
+    if (strcmp(cmd, "cached") == 0) {
+        if (wfs_arb_is_busy(&s_wfs_arb)) return false;
+        s_wfs_req_mode = WF_RENDER_CACHED;
+        return true;
+    }
+    if (strcmp(cmd, "status") == 0) {
+        s_wfs_req_status = true;
+        return true;
+    }
+    return false;
+}
+
+bool ui_wf_render_request(const char *cmd) {
+    if (!cmd) return false;
+    if (strcmp(cmd, "lvgl") == 0) {
+        if (wfs_arb_is_busy(&s_wfs_arb)) return false;
+        s_wf_req_render_mode = WF_RENDER_LVGL;
+        return true;
+    }
+    if (strcmp(cmd, "cached") == 0) {
+        if (wfs_arb_is_busy(&s_wfs_arb)) return false;
+        s_wf_req_render_mode = WF_RENDER_CACHED;
+        return true;
+    }
+    if (strcmp(cmd, "native") == 0) {
+        if (wfs_arb_is_busy(&s_wfs_arb)) return false;
+        s_wf_req_render_mode = WF_RENDER_NATIVE;
+        return true;
+    }
+    if (strcmp(cmd, "hybrid") == 0) {
+        if (wfs_arb_is_busy(&s_wfs_arb)) return false;
+        s_wf_req_render_mode = WF_RENDER_HYBRID;
+        return true;
+    }
+    if (strcmp(cmd, "status") == 0) {
+        s_wf_req_render_status = true;
+        return true;
+    }
+    if (strcmp(cmd, "benchmark") == 0) {
+        if (wfs_arb_is_busy(&s_wfs_arb)) return false;
+        s_wf_req_render_bench = true;
+        return true;
+    }
+    return false;
+}
+
+void ui_wf_render_print_status(void) {
+    printf("[WFRENDER] selected=%s effective=%s route=%u->%u row_backend=%s cache_policy=%s\n",
+           wf_render_mode_name(s_wf_render_mode),
+           (s_wfs_arb.mode == WFS_MODE_CACHED) ? wf_render_mode_name(s_wf_render_mode) : "lvgl",
+           (unsigned)s_wf_last_route_origin, (unsigned)s_wf_last_route_target,
+           s_wf_last_row_backend,
+           (s_wf_render_mode == WF_RENDER_HYBRID) ? "static_backing+dyn" :
+           ((s_wf_render_mode == WF_RENDER_NATIVE) ? "uncached_live" : "lvgl_5tile"));
+    printf("  revs: model=%lu cc_cache=%lu | native_cache: hits=%lu misses=%lu rebuilds=%lu bytes=%llu fb=%lu\n",
+           (unsigned long)dm_get_ui_rev(), (unsigned long)s_wfs_cache_rev[WFS_TILE_CC],
+           (unsigned long)s_wf_bright_cache.hits, (unsigned long)s_wf_bright_cache.misses,
+           (unsigned long)s_wf_bright_cache.rebuilds, (unsigned long long)s_wf_bright_cache.bytes_copied,
+           (unsigned long)s_wf_bright_cache.fallbacks);
+    fflush(stdout);
+}
+
+void ui_wf_swipe_print_status(void) {
+    int own = 0, fresh = 0, trace_act = 0;
+#if WF_FRAME_TRACE
+    own = s_wf_ownership_en ? 1 : 0;
+    fresh = s_wf_fresh_edge_en ? 1 : 0;
+    trace_act = s_wf_acct.active ? 1 : 0;
+#endif
+    printf("[WFSWIPE] mode=%s state=%d own=%d te=%s trace_active=%d mask=0x%02X gens=[%lu,%lu,%lu,%lu,%lu] hits=%lu miss=%lu fb=%s\n",
+           (s_wfs_arb.mode == WFS_MODE_CACHED) ? "cached" : "live",
+           (int)s_wfs_arb.state, own,
+           (s_wfs_arb.mode == WFS_MODE_CACHED) ? "fresh_te" : (fresh ? "fresh_active" : "smart6000"),
+           trace_act, wfs_caches_mask(),
+           (unsigned long)s_wfs_cache_gen[0], (unsigned long)s_wfs_cache_gen[1],
+           (unsigned long)s_wfs_cache_gen[2], (unsigned long)s_wfs_cache_gen[3], (unsigned long)s_wfs_cache_gen[4],
+           (unsigned long)s_wfs_arb.cache_hits, (unsigned long)s_wfs_arb.cache_misses,
+           wfs_fallback_str(s_wfs_arb.last_fallback));
+    printf("  rev: model=%lu cc_cache=%lu bri=%u%% sync_us(widget=%lu,cache=%lu)\n",
+           (unsigned long)dm_get_ui_rev(), (unsigned long)s_wfs_cache_rev[WFS_TILE_CC],
+           (unsigned)dm_get_brightness_pct(), (unsigned long)s_wfs_widget_sync_us, (unsigned long)s_wfs_cache_sync_us);
+    printf("  last_drag: %s\n", s_wfs_last_report);
+    printf("  mem: int_min=%zu dma_max=%zu psram_free=%zu\n",
+           heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+           heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    fflush(stdout);
+}
 
 

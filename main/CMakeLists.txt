@@ -18,6 +18,9 @@ idf_component_register(
         "app_memo.c"
         "max30103.c"
         "wf_frame_trace.c"
+        "wf_slide.c"
+        "wf_swipe_arb.c"
+        "wf_gfx_adapter.c"
         ${UI_SRCS}
     INCLUDE_DIRS
         "."
@@ -40,5 +43,6 @@ idf_component_register(
         esp_netif
         esp_pm
         bt
+        wf_graphics
 )
  

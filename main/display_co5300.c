@@ -12,6 +12,8 @@
 #include "esp_heap_caps.h"
 
 static const char *TAG = "CO5300";
+#define CS_LOW()   gpio_set_level(LCD_CS_PIN, 0)
+#define CS_HIGH()  gpio_set_level(LCD_CS_PIN, 1)
 static spi_device_handle_t spi_dev = NULL;
 
 static SemaphoreHandle_t s_te_sem = NULL;
@@ -27,11 +29,71 @@ static uint8_t s_saved_brightness = 0xD2; // Default ~82%
 static volatile bool s_display_sleeping = false;
 static volatile int s_in_flight_chunks = 0;
 static display_tx_result_cb_t s_tx_result_cb = NULL;
+static display_flush_ready_cb_t s_flush_ready_cb = NULL;
 static portMUX_TYPE s_te_spinlock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t s_te_seq = 0;
+static const void *s_buf_ptrs[2] = {NULL, NULL};
+static volatile disp_buf_state_t s_buf_states[2] = {DISP_BUF_FREE, DISP_BUF_FREE};
+static volatile uint32_t s_tx_fault_count = 0;
 
 void display_set_tx_result_cb(display_tx_result_cb_t cb) {
     s_tx_result_cb = cb;
+}
+
+void display_set_flush_ready_cb(display_flush_ready_cb_t cb) {
+    s_flush_ready_cb = cb;
+}
+
+void display_buf_register(int buf_id, const void *ptr) {
+    if (buf_id == 0 || buf_id == 1) {
+        s_buf_ptrs[buf_id] = ptr;
+        s_buf_states[buf_id] = DISP_BUF_FREE;
+    }
+}
+
+int display_buf_id_from_ptr(const void *ptr) {
+    if (ptr && ptr == s_buf_ptrs[0]) return 0;
+    if (ptr && ptr == s_buf_ptrs[1]) return 1;
+    return -1;
+}
+
+disp_buf_state_t display_buf_get_state(int buf_id) {
+    if (buf_id == 0 || buf_id == 1) return s_buf_states[buf_id];
+    return DISP_BUF_FREE;
+}
+
+uint32_t display_get_tx_fault_count(void) {
+    return s_tx_fault_count;
+}
+
+bool display_wait_fresh_te(uint32_t *out_seq, uint32_t *out_ts_us, uint32_t timeout_ms) {
+    if (!s_te_sem) return false;
+    uint32_t seq0 = 0, ts0 = 0;
+    display_get_te_snapshot(&seq0, &ts0);
+    xSemaphoreTake(s_te_sem, 0);
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000LL;
+    while (1) {
+        uint32_t cur_seq = 0, cur_ts = 0;
+        display_get_te_snapshot(&cur_seq, &cur_ts);
+        if (cur_seq != seq0) {
+            if (out_seq) *out_seq = cur_seq;
+            if (out_ts_us) *out_ts_us = cur_ts;
+            return true;
+        }
+        int64_t rem_us = deadline - esp_timer_get_time();
+        if (rem_us <= 0) {
+            if (out_seq) *out_seq = cur_seq;
+            if (out_ts_us) *out_ts_us = cur_ts;
+            return false;
+        }
+        uint32_t wait_ms = (uint32_t)((rem_us + 999) / 1000);
+        if (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(wait_ms)) != pdTRUE) {
+            display_get_te_snapshot(&cur_seq, &cur_ts);
+            if (out_seq) *out_seq = cur_seq;
+            if (out_ts_us) *out_ts_us = cur_ts;
+            return (cur_seq != seq0);
+        }
+    }
 }
 
 void display_get_te_snapshot(uint32_t *seq, uint32_t *ts_us) {
@@ -84,21 +146,20 @@ static void IRAM_ATTR te_gpio_isr_handler(void *arg) {
     }
 }
 
-#if WF_FRAME_TRACE
 typedef struct {
     uint32_t refresh_id;
     uint16_t band_idx;
+    int8_t   buf_id;
     bool     is_last_chunk;
     bool     is_last_band;
     volatile uint32_t isr_done_us;
     volatile uint32_t dma_dur_us;
     bool     in_use;
 } wf_spi_tag_t;
-static wf_spi_tag_t s_async_tag_pool[4];
-#endif
+static wf_spi_tag_t s_async_tag_pool[8];
+static uint8_t s_tag_cursor = 0;
 
 static void IRAM_ATTR spi_post_transfer_cb(spi_transaction_t *trans) {
-#if WF_FRAME_TRACE
     wf_spi_tag_t *tag = (wf_spi_tag_t *)trans->user;
     if (tag && tag->is_last_chunk) {
         uint32_t now_us = (uint32_t)esp_timer_get_time();
@@ -116,20 +177,6 @@ static void IRAM_ATTR spi_post_transfer_cb(spi_transaction_t *trans) {
             }
         }
     }
-#else
-    if (trans->user == (void *)1) { // Marker: final chunk of slice
-        s_last_dma_duration_us = (uint32_t)(esp_timer_get_time() - s_last_dma_start_us);
-        gpio_set_level(LCD_CS_PIN, 1);
-        s_dma_flush_in_progress = false;
-        if (s_dma_flush_sem) {
-            BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-            xSemaphoreGiveFromISR(s_dma_flush_sem, &xHigherPriorityTaskWoken);
-            if (xHigherPriorityTaskWoken) {
-                portYIELD_FROM_ISR();
-            }
-        }
-    }
-#endif
 }
 
 bool display_wait_te_smart(void) {
@@ -172,50 +219,70 @@ bool IRAM_ATTR display_sync_slice_te(int16_t y1, int16_t y2) {
     return true;
 }
 
-void display_wait_flush_done(void) {
-    if (!spi_dev) return;
+bool display_reap_done(uint32_t timeout_ms) {
+    if (!spi_dev || s_in_flight_chunks <= 0) return true;
     uint64_t t0 = esp_timer_get_time();
-
-    // Drain all queued transactions from the SPI driver to guarantee hardware queue is 100% idle
+    bool all_ok = true;
     while (s_in_flight_chunks > 0) {
         spi_transaction_t *r_trans = NULL;
-        esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, pdMS_TO_TICKS(50));
+        esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, pdMS_TO_TICKS(timeout_ms));
         if (err == ESP_OK) {
             s_in_flight_chunks--;
-#if WF_FRAME_TRACE
             wf_spi_tag_t *tag = r_trans ? (wf_spi_tag_t *)r_trans->user : NULL;
             if (tag && tag->in_use) {
+                if (tag->is_last_chunk && (tag->buf_id == 0 || tag->buf_id == 1)) {
+                    s_buf_states[tag->buf_id] = DISP_BUF_FREE;
+                }
                 if (s_tx_result_cb) {
-                    s_tx_result_cb(tag->refresh_id, tag->is_last_chunk, tag->is_last_band,
+                    s_tx_result_cb(tag->refresh_id, tag->band_idx, tag->is_last_chunk, tag->is_last_band,
                                    true, false, tag->isr_done_us, tag->dma_dur_us);
+                }
+                if (tag->is_last_chunk && s_flush_ready_cb) {
+                    s_flush_ready_cb();
                 }
                 tag->in_use = false;
             }
-#endif
         } else {
-#if WF_FRAME_TRACE
-            for (int i = 0; i < 4; i++) {
+            if (timeout_ms == 0 && err == ESP_ERR_TIMEOUT) {
+                all_ok = false;
+                break; // Non-blocking poll: still in flight
+            }
+            s_tx_fault_count++;
+            for (int i = 0; i < 8; i++) {
                 if (s_async_tag_pool[i].in_use) {
+                    if (s_async_tag_pool[i].buf_id == 0 || s_async_tag_pool[i].buf_id == 1) {
+                        s_buf_states[s_async_tag_pool[i].buf_id] = DISP_BUF_FREE;
+                    }
                     if (s_tx_result_cb) {
-                        s_tx_result_cb(s_async_tag_pool[i].refresh_id, s_async_tag_pool[i].is_last_chunk,
-                                       s_async_tag_pool[i].is_last_band, false, (err == ESP_ERR_TIMEOUT),
+                        s_tx_result_cb(s_async_tag_pool[i].refresh_id, s_async_tag_pool[i].band_idx,
+                                       s_async_tag_pool[i].is_last_chunk, s_async_tag_pool[i].is_last_band,
+                                       false, (err == ESP_ERR_TIMEOUT),
                                        (uint32_t)esp_timer_get_time(), 0);
+                    }
+                    if (s_async_tag_pool[i].is_last_chunk && s_flush_ready_cb) {
+                        s_flush_ready_cb();
                     }
                     s_async_tag_pool[i].in_use = false;
                 }
             }
-#endif
             s_in_flight_chunks = 0;
+            s_dma_flush_in_progress = false;
+            CS_HIGH();
+            all_ok = false;
             break;
         }
     }
-
-    if (s_dma_flush_sem) {
-        xSemaphoreTake(s_dma_flush_sem, 0); // Drain stale sem
+    if (s_in_flight_chunks == 0) {
+        if (s_dma_flush_sem) xSemaphoreTake(s_dma_flush_sem, 0);
+        s_dma_flush_in_progress = false;
     }
-
     s_last_buf_wait_time_us = (uint32_t)(esp_timer_get_time() - t0);
-    s_dma_flush_in_progress = false;
+    return all_ok;
+}
+
+void display_wait_flush_done(void) {
+    if (!spi_dev) return;
+    display_reap_done(50);
 }
 
 bool display_wait_te(uint32_t timeout_ms) {
@@ -224,9 +291,6 @@ bool display_wait_te(uint32_t timeout_ms) {
     return (xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE);
 }
 
-
-#define CS_LOW()   gpio_set_level(LCD_CS_PIN, 0)
-#define CS_HIGH()  gpio_set_level(LCD_CS_PIN, 1)
 
 static void write_cmd(uint8_t cmd) {
     CS_LOW();
@@ -412,6 +476,14 @@ void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
     if (y + h > LCD_H) h = LCD_H - y;
     if (w <= 0 || h <= 0) return;
 
+    uint32_t total_bytes = (uint32_t)w * h * 2;
+    const uint32_t MAX_DMA_CHUNK = 32000;
+    uint32_t needed_chunks = (total_bytes + MAX_DMA_CHUNK - 1U) / MAX_DMA_CHUNK;
+    if (needed_chunks == 0 || needed_chunks > 4 || (s_in_flight_chunks + (int)needed_chunks) > 8) {
+        s_tx_fault_count++;
+        return;
+    }
+
     uint16_t x0 = x + LCD_COL_OFFSET;
     uint16_t x1 = x + w - 1 + LCD_COL_OFFSET;
     uint16_t y0 = y + LCD_ROW_OFFSET;
@@ -423,9 +495,9 @@ void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
     write_cmd(0x2C); // Memory Write Start
     s_last_spi_cmd_time_us = (uint32_t)(esp_timer_get_time() - t_cmd0);
 
-    uint32_t total_bytes = (uint32_t)w * h * 2;
     const uint8_t *ptr = (const uint8_t *)bitmap;
-    const uint32_t MAX_DMA_CHUNK = 32000;
+    int buf_id = display_buf_id_from_ptr(bitmap);
+    if (buf_id == 0 || buf_id == 1) s_buf_states[buf_id] = DISP_BUF_QUEUED;
 
     int chunk_idx = 0;
     bool first_send = true;
@@ -457,26 +529,29 @@ void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
         ptr += chunk;
         total_bytes -= chunk;
 
-#if WF_FRAME_TRACE
-        wf_spi_tag_t *tag = &s_async_tag_pool[chunk_idx];
+        wf_spi_tag_t *tag = &s_async_tag_pool[s_tag_cursor];
+        s_tag_cursor = (uint8_t)((s_tag_cursor + 1U) & 7U);
         tag->refresh_id = refresh_id;
         tag->band_idx = band_idx;
+        tag->buf_id = (int8_t)buf_id;
         tag->is_last_chunk = (total_bytes == 0);
         tag->is_last_band = is_last_band;
         tag->isr_done_us = 0;
         tag->dma_dur_us = 0;
         tag->in_use = true;
         t->base.user = tag;
-#else
-        (void)refresh_id; (void)band_idx; (void)is_last_band;
-        if (total_bytes == 0) {
-            t->base.user = (void *)1; // Last chunk marker
-        } else {
-            t->base.user = NULL;
-        }
-#endif
 
-        spi_device_queue_trans(spi_dev, (spi_transaction_t *)t, portMAX_DELAY);
+        esp_err_t qerr = spi_device_queue_trans(spi_dev, (spi_transaction_t *)t, pdMS_TO_TICKS(50));
+        if (qerr != ESP_OK) {
+            s_tx_fault_count++;
+            tag->in_use = false;
+            if (s_in_flight_chunks == 0) {
+                if (buf_id == 0 || buf_id == 1) s_buf_states[buf_id] = DISP_BUF_FREE;
+                s_dma_flush_in_progress = false;
+                CS_HIGH();
+            }
+            break;
+        }
         s_in_flight_chunks++;
         chunk_idx++;
     }

@@ -11,6 +11,8 @@
 
 #define DM_NVS_NS "watch_dm"
 
+static volatile uint32_t s_ui_rev = 1;
+
 typedef struct {
     // Metrics
     uint32_t steps_today;
@@ -43,6 +45,7 @@ typedef struct {
     uint8_t  aod_brightness_pct;
     bool     vib_en;
     bool     power_save_en;
+    bool     dev_mode_en;
     bool     charge_limit_80_en;
     uint16_t hr_interval_min;
     bool     bt_en;
@@ -138,6 +141,7 @@ void dm_init(void) {
         if (nvs_get_u8(h, "aod_bri", &u8) == ESP_OK && u8 >= 15 && u8 <= 45) s_dm.aod_brightness_pct = u8;
         if (nvs_get_u8(h, "vib", &u8) == ESP_OK) s_dm.vib_en = (u8 != 0);
         if (nvs_get_u8(h, "psave", &u8) == ESP_OK) s_dm.power_save_en = (u8 != 0);
+        if (nvs_get_u8(h, "dev_mode", &u8) == ESP_OK) s_dm.dev_mode_en = (u8 != 0);
         if (nvs_get_u8(h, "lim80", &u8) == ESP_OK) s_dm.charge_limit_80_en = (u8 != 0);
         if (nvs_get_u16(h, "hr_iv", &u16) == ESP_OK) s_dm.hr_interval_min = u16;
         if (nvs_get_u8(h, "bt_en", &u8) == ESP_OK) s_dm.bt_en = (u8 != 0);
@@ -186,6 +190,7 @@ void dm_flush_nvs(void) {
         nvs_set_u8(h, "aod_bri", snap->aod_brightness_pct);
         nvs_set_u8(h, "vib", snap->vib_en ? 1 : 0);
         nvs_set_u8(h, "psave", snap->power_save_en ? 1 : 0);
+        nvs_set_u8(h, "dev_mode", snap->dev_mode_en ? 1 : 0);
         nvs_set_u8(h, "lim80", snap->charge_limit_80_en ? 1 : 0);
         nvs_set_u16(h, "hr_iv", snap->hr_interval_min);
         nvs_set_u8(h, "bt_en", snap->bt_en ? 1 : 0);
@@ -294,7 +299,7 @@ void dm_set_steps_goal(uint32_t goal) {
 }
 uint32_t dm_get_steps_goal(void) { dm_lock(); uint32_t v = s_dm.steps_goal; dm_unlock(); return v; }
 
-void dm_set_hr_bpm(uint16_t bpm) { dm_lock(); s_dm.hr_bpm = bpm; dm_unlock(); }
+void dm_set_hr_bpm(uint16_t bpm) { dm_lock(); if (s_dm.hr_bpm != bpm) s_ui_rev++; s_dm.hr_bpm = bpm; dm_unlock(); }
 uint16_t dm_get_hr_bpm(void) { dm_lock(); uint16_t v = s_dm.hr_bpm; dm_unlock(); return v; }
 
 void dm_set_spo2_pct(uint8_t spo2) { dm_lock(); s_dm.spo2_pct = spo2; dm_unlock(); }
@@ -302,6 +307,9 @@ uint8_t dm_get_spo2_pct(void) { dm_lock(); uint8_t v = s_dm.spo2_pct; dm_unlock(
 
 void dm_set_battery(uint16_t volt_mv, float soc_pct, bool is_charging) {
     dm_lock();
+    if ((int)(s_dm.soc_pct + 0.5f) != (int)(soc_pct + 0.5f) || s_dm.is_charging != is_charging) {
+        s_ui_rev++;
+    }
     s_dm.volt_mv = volt_mv;
     s_dm.soc_pct = soc_pct;
     s_dm.is_charging = is_charging;
@@ -311,7 +319,7 @@ uint16_t dm_get_volt_mv(void) { dm_lock(); uint16_t v = s_dm.volt_mv; dm_unlock(
 float dm_get_soc_pct(void) { dm_lock(); float v = s_dm.soc_pct; dm_unlock(); return v; }
 bool dm_get_is_charging(void) { dm_lock(); bool v = s_dm.is_charging; dm_unlock(); return v; }
 
-void dm_set_ble_connected(bool conn) { dm_lock(); s_dm.ble_connected = conn; dm_unlock(); }
+void dm_set_ble_connected(bool conn) { dm_lock(); if (s_dm.ble_connected != conn) s_ui_rev++; s_dm.ble_connected = conn; dm_unlock(); }
 bool dm_get_ble_connected(void) { dm_lock(); bool v = s_dm.ble_connected; dm_unlock(); return v; }
 
 void dm_set_weather(int16_t temp_c, bool valid) {
@@ -366,10 +374,19 @@ bool dm_get_music_ex(char *title, size_t tlen, char *artist, size_t alen, bool *
     return ok;
 }
 
+uint32_t dm_get_ui_rev(void) {
+    return s_ui_rev;
+}
+
 void dm_set_brightness_pct(uint8_t pct) {
     if (pct < 10) pct = 10;
     if (pct > 100) pct = 100;
-    dm_lock(); s_dm.brightness_pct = pct; dm_unlock(); dm_mark_dirty();
+    dm_lock();
+    bool chg = (s_dm.brightness_pct != pct);
+    s_dm.brightness_pct = pct;
+    if (chg) s_ui_rev++;
+    dm_unlock();
+    if (chg) dm_mark_dirty();
 }
 uint8_t dm_get_brightness_pct(void) { dm_lock(); uint8_t v = s_dm.brightness_pct; dm_unlock(); return v; }
 
@@ -379,10 +396,10 @@ void dm_set_screen_timeout(uint16_t sec) {
 }
 uint16_t dm_get_screen_timeout(void) { dm_lock(); uint16_t v = s_dm.screen_timeout_sec; dm_unlock(); return v; }
 
-void dm_set_dnd_en(bool en) { dm_lock(); s_dm.dnd_en = en; dm_unlock(); dm_mark_dirty(); }
+void dm_set_dnd_en(bool en) { dm_lock(); if (s_dm.dnd_en != en) s_ui_rev++; s_dm.dnd_en = en; dm_unlock(); dm_mark_dirty(); }
 bool dm_get_dnd_en(void) { dm_lock(); bool v = s_dm.dnd_en; dm_unlock(); return v; }
 
-void dm_set_raise_to_wake_en(bool en) { dm_lock(); s_dm.raise_to_wake_en = en; dm_unlock(); dm_mark_dirty(); }
+void dm_set_raise_to_wake_en(bool en) { dm_lock(); if (s_dm.raise_to_wake_en != en) s_ui_rev++; s_dm.raise_to_wake_en = en; dm_unlock(); dm_mark_dirty(); }
 bool dm_get_raise_to_wake_en(void) { dm_lock(); bool v = s_dm.raise_to_wake_en; dm_unlock(); return v; }
 
 void dm_set_double_tap_wake_en(bool en) { dm_lock(); s_dm.double_tap_wake_en = en; dm_unlock(); dm_mark_dirty(); }
@@ -406,6 +423,9 @@ bool dm_get_vib_en(void) { dm_lock(); bool v = s_dm.vib_en; dm_unlock(); return 
 
 void dm_set_power_save_en(bool en) { dm_lock(); s_dm.power_save_en = en; dm_unlock(); dm_mark_dirty(); }
 bool dm_get_power_save_en(void) { dm_lock(); bool v = s_dm.power_save_en; dm_unlock(); return v; }
+
+void dm_set_dev_mode_en(bool en) { dm_lock(); s_dm.dev_mode_en = en; dm_unlock(); dm_mark_dirty(); }
+bool dm_get_dev_mode_en(void) { dm_lock(); bool v = s_dm.dev_mode_en; dm_unlock(); return v; }
 
 void dm_set_charge_limit_80_en(bool en) { dm_lock(); s_dm.charge_limit_80_en = en; dm_unlock(); dm_mark_dirty(); }
 bool dm_get_charge_limit_80_en(void) { dm_lock(); bool v = s_dm.charge_limit_80_en; dm_unlock(); return v; }

@@ -69,6 +69,12 @@ bool dm_get_music_ex(char *title, size_t tlen, char *artist, size_t alen, bool *
 // Settings (NVS persisted)
 void dm_set_brightness_pct(uint8_t pct);
 uint8_t dm_get_brightness_pct(void);
+uint32_t dm_get_ui_rev(void);
+static inline uint8_t dm_bright_pct_to_hw(uint8_t pct) {
+    if (pct < 10) pct = 10;
+    if (pct > 100) pct = 100;
+    return (uint8_t)(15 + (((uint16_t)pct * 240U) / 100U));
+}
 void dm_set_screen_timeout(uint16_t sec);
 uint16_t dm_get_screen_timeout(void);
 void dm_set_dnd_en(bool en);
@@ -93,6 +99,8 @@ void dm_set_vib_en(bool en);
 bool dm_get_vib_en(void);
 void dm_set_power_save_en(bool en);
 bool dm_get_power_save_en(void);
+void dm_set_dev_mode_en(bool en);
+bool dm_get_dev_mode_en(void);
 void dm_set_charge_limit_80_en(bool en);
 bool dm_get_charge_limit_80_en(void);
 void dm_set_hr_interval_min(uint16_t min);

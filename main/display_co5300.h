@@ -29,9 +29,23 @@ void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w
 void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h);
 void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h,
                                       uint32_t refresh_id, uint16_t band_idx, bool is_last_band);
-typedef void (*display_tx_result_cb_t)(uint32_t refresh_id, bool is_last_chunk, bool is_last_band,
+typedef void (*display_tx_result_cb_t)(uint32_t refresh_id, uint16_t band_idx, bool is_last_chunk, bool is_last_band,
                                          bool ok, bool is_timeout, uint32_t done_us, uint32_t dma_dur_us);
+typedef void (*display_flush_ready_cb_t)(void);
+typedef enum {
+    DISP_BUF_FREE = 0,
+    DISP_BUF_FILLING,
+    DISP_BUF_QUEUED
+} disp_buf_state_t;
+
 void display_set_tx_result_cb(display_tx_result_cb_t cb);
+void display_set_flush_ready_cb(display_flush_ready_cb_t cb);
+void display_buf_register(int buf_id, const void *ptr);
+int  display_buf_id_from_ptr(const void *ptr);
+disp_buf_state_t display_buf_get_state(int buf_id);
+bool display_reap_done(uint32_t timeout_ms);
+bool display_wait_fresh_te(uint32_t *out_seq, uint32_t *out_ts_us, uint32_t timeout_ms);
+uint32_t display_get_tx_fault_count(void);
 void display_get_te_snapshot(uint32_t *seq, uint32_t *ts_us);
 int  display_get_spi_freq_khz(void);
 void display_wait_flush_done(void);

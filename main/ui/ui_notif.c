@@ -179,3 +179,8 @@ void ui_notif_refresh(void) {
     lv_obj_center(clr_l);
     lv_obj_add_flag(clr_l, LV_OBJ_FLAG_EVENT_BUBBLE);
 }
+
+bool ui_notif_at_bottom(void) {
+    if (!s_list_cont) return true;
+    return lv_obj_get_scroll_bottom(s_list_cont) <= 2;
+}
