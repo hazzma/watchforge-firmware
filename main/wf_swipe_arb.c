@@ -212,6 +212,11 @@ bool wfs_arb_on_touch(wfs_arb_t *a, bool pressed, int16_t x, int16_t y, uint32_t
             return false;
         }
         if (a->state == WFS_CANDIDATE) {
+            if (!eligible_screen || active_tile >= WFS_TILE_COUNT) {
+                a->state = WFS_NATIVE_LOCKED;
+                a->last_fallback = WFS_FB_INELIGIBLE_SCREEN;
+                return false;
+            }
             int32_t dx = (int32_t)x - (int32_t)a->start_x;
             int32_t dy = (int32_t)y - (int32_t)a->start_y;
             int32_t adx = (dx < 0) ? -dx : dx;
@@ -269,13 +274,13 @@ bool wfs_arb_on_touch(wfs_arb_t *a, bool pressed, int16_t x, int16_t y, uint32_t
     return false;
 }
 
-bool wfs_arb_step_frame(wfs_arb_t *a, uint32_t now_us, int16_t *out_disp_px,
-                        bool *out_finished, wfs_tile_t *out_final_tile) {
+bool wfs_arb_step_frame_ex(wfs_arb_t *a, uint32_t now_us, bool force_redraw, int16_t *out_disp_px,
+                           bool *out_finished, wfs_tile_t *out_final_tile) {
     if (out_finished) *out_finished = false;
     if (!a) return false;
 
     if (a->state == WFS_DRAGGING) {
-        if (a->cur_disp_px != a->last_disp_px) {
+        if (force_redraw || a->cur_disp_px != a->last_disp_px) {
             if (out_disp_px) *out_disp_px = a->cur_disp_px;
             a->last_disp_px = a->cur_disp_px;
             return true;
@@ -311,6 +316,11 @@ bool wfs_arb_step_frame(wfs_arb_t *a, uint32_t now_us, int16_t *out_disp_px,
     }
 
     return false;
+}
+
+bool wfs_arb_step_frame(wfs_arb_t *a, uint32_t now_us, int16_t *out_disp_px,
+                        bool *out_finished, wfs_tile_t *out_final_tile) {
+    return wfs_arb_step_frame_ex(a, now_us, false, out_disp_px, out_finished, out_final_tile);
 }
 
 void wfs_arb_abort(wfs_arb_t *a, wfs_fallback_t reason, wfs_tile_t *out_restore_tile) {

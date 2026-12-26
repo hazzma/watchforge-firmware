@@ -101,6 +101,8 @@ bool wfs_arb_on_touch(wfs_arb_t *a, bool pressed, int16_t x, int16_t y, uint32_t
                       uint8_t caches_mask, bool *out_cancel_lvgl);
 bool wfs_arb_step_frame(wfs_arb_t *a, uint32_t now_us, int16_t *out_disp_px,
                         bool *out_finished, wfs_tile_t *out_final_tile);
+bool wfs_arb_step_frame_ex(wfs_arb_t *a, uint32_t now_us, bool force_redraw, int16_t *out_disp_px,
+                           bool *out_finished, wfs_tile_t *out_final_tile);
 void wfs_arb_abort(wfs_arb_t *a, wfs_fallback_t reason, wfs_tile_t *out_restore_tile);
 
 #ifdef __cplusplus

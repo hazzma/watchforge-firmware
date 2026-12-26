@@ -11,7 +11,7 @@ static uint8_t clamp_pct(uint8_t pct) {
 
 static int16_t pct_to_knob_x(uint8_t pct) {
     pct = clamp_pct(pct);
-    return (int16_t)(WF_BRIGHT_SL_X + (((int32_t)pct * (int32_t)WF_BRIGHT_SL_W) / 100));
+    return (int16_t)(WF_BRIGHT_SL_X + (((int32_t)(pct - 10) * (int32_t)WF_BRIGHT_SL_W) / 90));
 }
 
 static void fmt_pct_str(uint8_t pct, char out[6]) {

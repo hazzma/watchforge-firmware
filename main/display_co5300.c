@@ -158,6 +158,11 @@ typedef struct {
 } wf_spi_tag_t;
 static wf_spi_tag_t s_async_tag_pool[8];
 static uint8_t s_tag_cursor = 0;
+static bool s_tx_faulted = false;
+
+bool display_is_tx_faulted(void) {
+    return s_tx_faulted;
+}
 
 static void IRAM_ATTR spi_post_transfer_cb(spi_transaction_t *trans) {
     wf_spi_tag_t *tag = (wf_spi_tag_t *)trans->user;
@@ -220,7 +225,17 @@ bool IRAM_ATTR display_sync_slice_te(int16_t y1, int16_t y2) {
 }
 
 bool display_reap_done(uint32_t timeout_ms) {
-    if (!spi_dev || s_in_flight_chunks <= 0) return true;
+    if (!spi_dev || s_in_flight_chunks <= 0) {
+        if (s_in_flight_chunks <= 0) {
+            s_in_flight_chunks = 0;
+            s_dma_flush_in_progress = false;
+            s_tx_faulted = false;
+            if (s_buf_states[0] == DISP_BUF_QUEUED) s_buf_states[0] = DISP_BUF_FREE;
+            if (s_buf_states[1] == DISP_BUF_QUEUED) s_buf_states[1] = DISP_BUF_FREE;
+            CS_HIGH();
+        }
+        return true;
+    }
     uint64_t t0 = esp_timer_get_time();
     bool all_ok = true;
     while (s_in_flight_chunks > 0) {
@@ -245,29 +260,13 @@ bool display_reap_done(uint32_t timeout_ms) {
         } else {
             if (timeout_ms == 0 && err == ESP_ERR_TIMEOUT) {
                 all_ok = false;
-                break; // Non-blocking poll: still in flight
+                break; // Non-blocking poll: still in flight, preserve ownership
             }
+            /* Timeout or driver error: preserve transaction/buffer ownership until
+             * accepted descriptors are actually returned by spi_device_get_trans_result.
+             * Never free buffers, discard tags, raise CS, or call flush_ready early. */
             s_tx_fault_count++;
-            for (int i = 0; i < 8; i++) {
-                if (s_async_tag_pool[i].in_use) {
-                    if (s_async_tag_pool[i].buf_id == 0 || s_async_tag_pool[i].buf_id == 1) {
-                        s_buf_states[s_async_tag_pool[i].buf_id] = DISP_BUF_FREE;
-                    }
-                    if (s_tx_result_cb) {
-                        s_tx_result_cb(s_async_tag_pool[i].refresh_id, s_async_tag_pool[i].band_idx,
-                                       s_async_tag_pool[i].is_last_chunk, s_async_tag_pool[i].is_last_band,
-                                       false, (err == ESP_ERR_TIMEOUT),
-                                       (uint32_t)esp_timer_get_time(), 0);
-                    }
-                    if (s_async_tag_pool[i].is_last_chunk && s_flush_ready_cb) {
-                        s_flush_ready_cb();
-                    }
-                    s_async_tag_pool[i].in_use = false;
-                }
-            }
-            s_in_flight_chunks = 0;
-            s_dma_flush_in_progress = false;
-            CS_HIGH();
+            s_tx_faulted = true;
             all_ok = false;
             break;
         }
@@ -275,14 +274,20 @@ bool display_reap_done(uint32_t timeout_ms) {
     if (s_in_flight_chunks == 0) {
         if (s_dma_flush_sem) xSemaphoreTake(s_dma_flush_sem, 0);
         s_dma_flush_in_progress = false;
+        s_tx_faulted = false;
+        if (s_buf_states[0] == DISP_BUF_QUEUED) s_buf_states[0] = DISP_BUF_FREE;
+        if (s_buf_states[1] == DISP_BUF_QUEUED) s_buf_states[1] = DISP_BUF_FREE;
+        CS_HIGH();
     }
     s_last_buf_wait_time_us = (uint32_t)(esp_timer_get_time() - t0);
-    return all_ok;
+    return all_ok && !s_tx_faulted;
 }
 
-void display_wait_flush_done(void) {
-    if (!spi_dev) return;
-    display_reap_done(50);
+bool display_wait_flush_done(void) {
+    if (!spi_dev) return true;
+    if (display_reap_done(50)) return true;
+    /* Bounded second-chance reap for late completions */
+    return display_reap_done(50);
 }
 
 bool display_wait_te(uint32_t timeout_ms) {
@@ -466,23 +471,58 @@ void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w
 
 static spi_transaction_ext_t s_async_trans_pool[4];
 
-void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h,
+bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h,
                                       uint32_t refresh_id, uint16_t band_idx, bool is_last_band) {
-    if (!spi_dev || !bitmap || w <= 0 || h <= 0) return;
+    if (!spi_dev || !bitmap || w <= 0 || h <= 0) return false;
+
+    if (s_tx_faulted) {
+        if (!display_reap_done(0)) {
+            s_tx_fault_count++;
+            return false;
+        }
+    }
 
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (x + w > LCD_W) w = LCD_W - x;
     if (y + h > LCD_H) h = LCD_H - y;
-    if (w <= 0 || h <= 0) return;
+    if (w <= 0 || h <= 0) return false;
 
     uint32_t total_bytes = (uint32_t)w * h * 2;
     const uint32_t MAX_DMA_CHUNK = 32000;
     uint32_t needed_chunks = (total_bytes + MAX_DMA_CHUNK - 1U) / MAX_DMA_CHUNK;
     if (needed_chunks == 0 || needed_chunks > 4 || (s_in_flight_chunks + (int)needed_chunks) > 8) {
         s_tx_fault_count++;
-        return;
+        return false;
     }
+
+    /* Verify enough free tag slots exist before claiming buffer or pulling CS low */
+    wf_spi_tag_t *chosen_tags[4] = {NULL, NULL, NULL, NULL};
+    uint8_t cursor = s_tag_cursor;
+    for (uint32_t c = 0; c < needed_chunks; c++) {
+        wf_spi_tag_t *found = NULL;
+        for (int tries = 0; tries < 8; tries++) {
+            uint8_t idx = (uint8_t)((cursor + tries) & 7U);
+            bool already_picked = false;
+            for (uint32_t p = 0; p < c; p++) {
+                if (chosen_tags[p] == &s_async_tag_pool[idx]) {
+                    already_picked = true;
+                    break;
+                }
+            }
+            if (!already_picked && !s_async_tag_pool[idx].in_use) {
+                found = &s_async_tag_pool[idx];
+                cursor = (uint8_t)((idx + 1U) & 7U);
+                break;
+            }
+        }
+        if (!found) {
+            s_tx_fault_count++;
+            return false;
+        }
+        chosen_tags[c] = found;
+    }
+    s_tag_cursor = cursor;
 
     uint16_t x0 = x + LCD_COL_OFFSET;
     uint16_t x1 = x + w - 1 + LCD_COL_OFFSET;
@@ -501,12 +541,13 @@ void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
 
     int chunk_idx = 0;
     bool first_send = true;
+    bool all_queued = true;
     CS_LOW();
     s_last_dma_start_us = esp_timer_get_time();
     s_dma_flush_in_progress = true;
 
     uint64_t t_q0 = esp_timer_get_time();
-    while (total_bytes > 0 && chunk_idx < 4) {
+    while (total_bytes > 0 && chunk_idx < (int)needed_chunks) {
         uint32_t chunk = (total_bytes > MAX_DMA_CHUNK) ? MAX_DMA_CHUNK : total_bytes;
         spi_transaction_ext_t *t = &s_async_trans_pool[chunk_idx];
         memset(t, 0, sizeof(spi_transaction_ext_t));
@@ -529,8 +570,7 @@ void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
         ptr += chunk;
         total_bytes -= chunk;
 
-        wf_spi_tag_t *tag = &s_async_tag_pool[s_tag_cursor];
-        s_tag_cursor = (uint8_t)((s_tag_cursor + 1U) & 7U);
+        wf_spi_tag_t *tag = chosen_tags[chunk_idx];
         tag->refresh_id = refresh_id;
         tag->band_idx = band_idx;
         tag->buf_id = (int8_t)buf_id;
@@ -545,10 +585,17 @@ void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
         if (qerr != ESP_OK) {
             s_tx_fault_count++;
             tag->in_use = false;
+            all_queued = false;
+            if (chunk_idx > 0 || s_in_flight_chunks > 0) {
+                /* Reap any chunks already accepted into DMA before releasing CS/buffer */
+                display_reap_done(50);
+            }
             if (s_in_flight_chunks == 0) {
                 if (buf_id == 0 || buf_id == 1) s_buf_states[buf_id] = DISP_BUF_FREE;
                 s_dma_flush_in_progress = false;
                 CS_HIGH();
+            } else {
+                s_tx_faulted = true;
             }
             break;
         }
@@ -556,10 +603,11 @@ void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
         chunk_idx++;
     }
     s_last_queue_block_time_us = (uint32_t)(esp_timer_get_time() - t_q0);
+    return all_queued;
 }
 
 void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h) {
-    display_draw_bitmap_async_tagged(x, y, bitmap, w, h, 0, 0, false);
+    (void)display_draw_bitmap_async_tagged(x, y, bitmap, w, h, 0, 0, false);
 }
 
 void display_fill_screen(uint16_t color) {

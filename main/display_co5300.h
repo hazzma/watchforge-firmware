@@ -27,7 +27,7 @@
 esp_err_t display_co5300_init(void);
 void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h);
 void display_draw_bitmap_async(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h);
-void display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h,
+bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w, int16_t h,
                                       uint32_t refresh_id, uint16_t band_idx, bool is_last_band);
 typedef void (*display_tx_result_cb_t)(uint32_t refresh_id, uint16_t band_idx, bool is_last_chunk, bool is_last_band,
                                          bool ok, bool is_timeout, uint32_t done_us, uint32_t dma_dur_us);
@@ -48,7 +48,8 @@ bool display_wait_fresh_te(uint32_t *out_seq, uint32_t *out_ts_us, uint32_t time
 uint32_t display_get_tx_fault_count(void);
 void display_get_te_snapshot(uint32_t *seq, uint32_t *ts_us);
 int  display_get_spi_freq_khz(void);
-void display_wait_flush_done(void);
+bool display_wait_flush_done(void);
+bool display_is_tx_faulted(void);
 bool display_wait_te_smart(void);
 void display_fill_screen(uint16_t color);
 void display_set_brightness(uint8_t level);

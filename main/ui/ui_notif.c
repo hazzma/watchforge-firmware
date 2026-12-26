@@ -14,6 +14,10 @@ uint32_t ui_notif_get_selected_id(void) {
     return s_selected_id;
 }
 
+lv_obj_t *ui_notif_get_scroll_obj(void) {
+    return s_list_cont;
+}
+
 static void notif_list_del_cb(lv_event_t *e) {
     (void)e;
     s_badge_lbl = NULL;
