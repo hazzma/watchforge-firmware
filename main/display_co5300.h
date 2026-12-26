@@ -67,6 +67,7 @@ void display_set_tx_result_cb(display_tx_result_cb_t cb);
 void display_set_flush_ready_cb(display_flush_ready_cb_t cb);
 void display_set_lvgl_ownership_enabled(bool enabled);
 void display_get_tx_postmortem(display_tx_postmortem_t *out);
+uint8_t display_get_spi_stage(void);
 bool display_consume_partial_abort(void);
 bool display_has_lvgl_ack_pending(void);
 void display_buf_register(int buf_id, const void *ptr);

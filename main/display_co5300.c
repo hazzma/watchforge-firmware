@@ -12,7 +12,9 @@
 #include "esp_heap_caps.h"
 
 static const char *TAG = "CO5300";
-static uint8_t s_cs_level = 1;
+static volatile uint8_t s_cs_level = 1;
+static volatile uint8_t s_spi_stage = 0;
+uint8_t display_get_spi_stage(void) { return s_spi_stage; }
 #define CS_LOW()   do { s_cs_level = 0; gpio_set_level(LCD_CS_PIN, 0); } while (0)
 #define CS_HIGH()  do { s_cs_level = 1; gpio_set_level(LCD_CS_PIN, 1); } while (0)
 static spi_device_handle_t spi_dev = NULL;
@@ -309,6 +311,7 @@ bool display_reap_done(uint32_t timeout_ms) {
     }
     uint64_t t0 = esp_timer_get_time();
     bool all_ok = true;
+    s_spi_stage = 1;
     while (s_in_flight_chunks > 0) {
         spi_transaction_t *r_trans = NULL;
         esp_err_t err = spi_device_get_trans_result(spi_dev, &r_trans, pdMS_TO_TICKS(timeout_ms));
@@ -362,6 +365,7 @@ bool display_reap_done(uint32_t timeout_ms) {
         complete_lvgl_ack_if_idle();
     }
     s_last_buf_wait_time_us = (uint32_t)(esp_timer_get_time() - t0);
+    s_spi_stage = 0;
     return all_ok && !s_tx_faulted;
 }
 
@@ -380,6 +384,7 @@ bool display_wait_te(uint32_t timeout_ms) {
 
 
 static void write_cmd(uint8_t cmd) {
+    s_spi_stage = 2;
     CS_LOW();
     spi_transaction_ext_t t = {0};
     t.base.flags = 0; // 1-1-1 Single SPI
@@ -388,9 +393,11 @@ static void write_cmd(uint8_t cmd) {
     t.base.length = 0;
     spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
     CS_HIGH();
+    s_spi_stage = 0;
 }
 
 static void write_cmd_data8(uint8_t cmd, uint8_t data) {
+    s_spi_stage = 3;
     CS_LOW();
     spi_transaction_ext_t t = {0};
     t.base.flags = SPI_TRANS_USE_TXDATA;
@@ -400,9 +407,11 @@ static void write_cmd_data8(uint8_t cmd, uint8_t data) {
     t.base.length = 8;
     spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
     CS_HIGH();
+    s_spi_stage = 0;
 }
 
 static void write_cmd_data16_data16(uint8_t cmd, uint16_t d1, uint16_t d2) {
+    s_spi_stage = 4;
     CS_LOW();
     spi_transaction_ext_t t = {0};
     t.base.flags = SPI_TRANS_USE_TXDATA;
@@ -415,6 +424,7 @@ static void write_cmd_data16_data16(uint8_t cmd, uint16_t d1, uint16_t d2) {
     t.base.length = 32;
     spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
     CS_HIGH();
+    s_spi_stage = 0;
 }
 
 void display_set_brightness(uint8_t level) {
@@ -649,6 +659,7 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
     uint16_t y1 = y + h - 1 + LCD_ROW_OFFSET;
 
     uint64_t t_cmd0 = esp_timer_get_time();
+    s_spi_stage = 6;
     write_cmd_data16_data16(0x2A, x0, x1);
     write_cmd_data16_data16(0x2B, y0, y1);
     write_cmd(0x2C); // Memory Write Start
@@ -661,6 +672,7 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
     int chunk_idx = 0;
     bool first_send = true;
     bool all_queued = true;
+    s_spi_stage = 7;
     CS_LOW();
     s_last_dma_start_us = esp_timer_get_time();
     s_last_tx_valid = false;
@@ -734,6 +746,7 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
         chunk_idx++;
     }
     s_last_queue_block_time_us = (uint32_t)(esp_timer_get_time() - t_q0);
+    s_spi_stage = 0;
     return all_queued;
 }
 

@@ -63,9 +63,11 @@ static SemaphoreHandle_t s_lvgl_wake_sem = NULL;
 static volatile bool s_lvgl_parked = false;
 static volatile int64_t s_lvgl_hb_us = 0;
 static volatile uint8_t s_wdt_arb_mode = 0, s_wdt_arb_state = 0, s_wdt_arb_orig = 0, s_wdt_arb_tgt = 0;
+static volatile uint8_t s_lvgl_stage = 0, s_wdt_band_idx = 0;
+static volatile int16_t s_wdt_disp_px = 0;
 static esp_timer_handle_t s_lvgl_wdt_timer = NULL;
 
-#define WF_WDT_PM_MAGIC 0x57464842UL
+#define WF_WDT_PM_MAGIC 0x57464843UL
 #define WF_LVGL_FREEZE_TIMEOUT_MS 10000
 typedef struct {
     uint32_t magic;
@@ -75,6 +77,10 @@ typedef struct {
     uint8_t  state;
     uint8_t  origin;
     uint8_t  target;
+    uint8_t  lvgl_stage;
+    uint8_t  spi_stage;
+    uint8_t  band_idx;
+    int16_t  disp_px;
     display_tx_postmortem_t pm;
 } wf_wdt_pm_t;
 RTC_NOINIT_ATTR static wf_wdt_pm_t s_wdt_pm;
@@ -88,6 +94,7 @@ static void lvgl_wdt_cb(void *arg) {
     if (age_ms >= WF_LVGL_FREEZE_TIMEOUT_MS) {
         display_tx_postmortem_t pm;
         display_get_tx_postmortem(&pm);
+        uint8_t sst = display_get_spi_stage();
         if (s_wdt_pm.magic != WF_WDT_PM_MAGIC) {
             memset(&s_wdt_pm, 0, sizeof(s_wdt_pm));
             s_wdt_pm.magic = WF_WDT_PM_MAGIC;
@@ -98,11 +105,16 @@ static void lvgl_wdt_cb(void *arg) {
         s_wdt_pm.state = s_wdt_arb_state;
         s_wdt_pm.origin = s_wdt_arb_orig;
         s_wdt_pm.target = s_wdt_arb_tgt;
+        s_wdt_pm.lvgl_stage = s_lvgl_stage;
+        s_wdt_pm.spi_stage = sst;
+        s_wdt_pm.band_idx = s_wdt_band_idx;
+        s_wdt_pm.disp_px = s_wdt_disp_px;
         s_wdt_pm.pm = pm;
         diag_rtc_trace(249);
-        printf("[WDT] LVGL freeze (age=%lldms m=%u st=%u %u->%u owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu) -> reboot\n",
+        printf("[WDT] LVGL freeze (age=%lldms m=%u st=%u %u->%u l=%u s=%u b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu) -> reboot\n",
                (long long)age_ms, (unsigned)s_wdt_arb_mode, (unsigned)s_wdt_arb_state,
                (unsigned)s_wdt_arb_orig, (unsigned)s_wdt_arb_tgt,
+               (unsigned)s_lvgl_stage, (unsigned)sst, (unsigned)s_wdt_band_idx, (int)s_wdt_disp_px,
                (int)pm.last_owner, (unsigned long)pm.queued_chunks, (unsigned long)pm.returned_chunks,
                pm.in_flight_chunks, pm.lvgl_ack_pending ? 1 : 0, pm.tx_faulted ? 1 : 0,
                (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
@@ -1077,6 +1089,8 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
     s_wf_last_route_target = (uint8_t)tt;
 
     uint32_t t_pre0 = (uint32_t)esp_timer_get_time();
+    s_wdt_disp_px = disp_px;
+    s_lvgl_stage = 3;
     uint32_t cur_rev = dm_get_ui_rev();
     uint8_t frame_bri = dm_get_brightness_pct();
     bool use_native_row = ((s_wf_render_mode == WF_RENDER_NATIVE || s_wf_render_mode == WF_RENDER_HYBRID) &&
@@ -1121,12 +1135,14 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
     }
 
     /* Drain any prior transfer before waiting for fresh TE */
+    s_lvgl_stage = 4;
     if (!display_wait_flush_done()) {
         (void)wfs_abort_cached_sync_fail();
         return;
     }
     uint32_t pre_band_us = (uint32_t)esp_timer_get_time() - t_pre0;
 
+    s_lvgl_stage = 5;
     uint32_t t_te0 = (uint32_t)esp_timer_get_time();
     uint32_t cur_seq = 0, cur_ts = 0;
     if (display_wait_fresh_te(&cur_seq, &cur_ts, 22)) {
@@ -1150,6 +1166,8 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
     uint32_t sum_dma_dur_us = 0;
 
     for (int b = 0; b < num_bands; b++) {
+        s_wdt_band_idx = (uint8_t)b;
+        s_lvgl_stage = 6;
         /* 1. Acquire an available DMA buffer */
         int buf_id = b & 1;
         uint16_t *dst = (uint16_t *)(buf_id == 0 ? buf1 : buf2);
@@ -1159,6 +1177,7 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
                 return;
             }
         }
+        s_lvgl_stage = 7;
         /* 2. Compose current band into free buffer (overlaps DMA of band b-1) */
         uint32_t t_c0 = (uint32_t)esp_timer_get_time();
         int y = b * band_lines;
@@ -1183,6 +1202,7 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
 
         /* 3. Reap previous transfer before issuing next panel window / SPI sequence */
         if (b > 0) {
+            s_lvgl_stage = 8;
             uint32_t t_w0 = t_c1;
             if (!display_wait_flush_done()) {
                 (void)wfs_abort_cached_sync_fail();
@@ -1203,6 +1223,7 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
         }
 
         /* 4. Submit current band asynchronously (NO post-submit wait) */
+        s_lvgl_stage = 9;
         uint32_t t_tx = (uint32_t)esp_timer_get_time();
         if (b == 0) {
             f_start = t_tx;
@@ -1227,6 +1248,7 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
     }
 
     /* 6. Drain final outstanding transfer after the loop */
+    s_lvgl_stage = 10;
     if (!display_wait_flush_done()) {
         (void)wfs_abort_cached_sync_fail();
         return;
@@ -1663,6 +1685,7 @@ static void lvgl_display_task(void *pvParameters) {
             continue;
         }
         s_lvgl_hb_us = esp_timer_get_time();
+        s_lvgl_stage = 1;
         s_wdt_arb_mode = (uint8_t)s_wfs_arb.mode;
         s_wdt_arb_state = (uint8_t)s_wfs_arb.state;
         s_wdt_arb_orig = (uint8_t)s_wfs_arb.origin_tile;
@@ -1725,6 +1748,7 @@ static void lvgl_display_task(void *pvParameters) {
         }
 
         if (wfs_arb_is_busy(&s_wfs_arb)) {
+            s_lvgl_stage = 2;
             wfs_fallback_t abort_fb = WFS_FB_NONE;
             if (s_display_sleeping || s_home_pending) abort_fb = WFS_FB_ABORTED_SLEEP;
             else if (s_call_popup_show) abort_fb = WFS_FB_ABORTED_CALL;
@@ -1782,6 +1806,7 @@ static void lvgl_display_task(void *pvParameters) {
             }
 
             if (finished) {
+                s_lvgl_stage = 11;
                 uint8_t fc = 1, fr = 1;
                 wfs_tile_col_row(final_tile, &fc, &fr);
                 bool drained = display_wait_flush_done();
@@ -1803,6 +1828,7 @@ static void lvgl_display_task(void *pvParameters) {
         }
 
         if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            s_lvgl_stage = 12;
             if (s_refresh_live_pending) {
                 s_refresh_live_pending = false;
                 ui_core_refresh_live();
@@ -3219,10 +3245,12 @@ void ui_wf_swipe_print_status(void) {
            (unsigned long)pm.last_submit_us, (unsigned long)pm.last_done_us,
            (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
     if (s_wdt_pm.magic == WF_WDT_PM_MAGIC && s_wdt_pm.count > 0) {
-        printf("  wdt_pm: count=%lu age=%lums m=%u st=%u %u->%u owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu\n",
+        printf("  wdt_pm: count=%lu age=%lums m=%u st=%u %u->%u l=%u s=%u b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu\n",
                (unsigned long)s_wdt_pm.count, (unsigned long)s_wdt_pm.age_ms,
                (unsigned)s_wdt_pm.mode, (unsigned)s_wdt_pm.state,
                (unsigned)s_wdt_pm.origin, (unsigned)s_wdt_pm.target,
+               (unsigned)s_wdt_pm.lvgl_stage, (unsigned)s_wdt_pm.spi_stage,
+               (unsigned)s_wdt_pm.band_idx, (int)s_wdt_pm.disp_px,
                (int)s_wdt_pm.pm.last_owner,
                (unsigned long)s_wdt_pm.pm.queued_chunks, (unsigned long)s_wdt_pm.pm.returned_chunks,
                s_wdt_pm.pm.in_flight_chunks, s_wdt_pm.pm.lvgl_ack_pending ? 1 : 0,
