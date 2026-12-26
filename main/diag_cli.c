@@ -737,7 +737,7 @@ static void process_command(char *line) {
         ui_wf_trace_print_status();
     } else if (strncmp(line, "wfswipe ", 8) == 0) {
         if (!ui_wf_swipe_request(line + 8)) {
-            printf("[WFSWIPE] Invalid arg or busy. Use: wfswipe <live|cached|status>\n");
+            printf("[WFSWIPE] Invalid arg or busy. Use: wfswipe <live|cached|status|diag>\n");
             fflush(stdout);
         }
     } else if (strcmp(line, "wfswipe") == 0) {
@@ -749,6 +749,13 @@ static void process_command(char *line) {
         }
     } else if (strcmp(line, "wfrender") == 0) {
         ui_wf_render_print_status();
+    } else if (strncmp(line, "wfscroll ", 9) == 0) {
+        if (!ui_wf_scroll_request(line + 9)) {
+            printf("[WFSCROLL] Invalid arg. Use: wfscroll <status|reset|dump|nowarm 0|1>\n");
+            fflush(stdout);
+        }
+    } else if (strcmp(line, "wfscroll") == 0) {
+        ui_wf_scroll_print_status();
     } else if (strcmp(line, "help") == 0) {
         printf("Commands: ls on|off|status | rtctrace | sensor | imu | rtw | chg | batt | touch | btn | max30103 | hr | spo2 | vib | time | ble [test] | bt on|off | wifi on|off | findphone <0|1> | media <play|next|prev> | memo list|clear | pm | wake | heap | heapinfo | tasks | usb on|off | off | on | timeout <10|15|30|60> | data | calc <expr> | alarm list|add|toggle | notif list|add|clear | settings | auto200 | ls_probe | sleep_test <sec> | ramlog\n");
         fflush(stdout);

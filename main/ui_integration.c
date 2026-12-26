@@ -6,6 +6,7 @@
 #include "wf_swipe_arb.h"
 #include "wf_gfx_adapter.h"
 #include "wf_row_bright.h"
+#include "wf_scroll_guard.h"
 #include "touch_cst9217.h"
 #include "wifi_manager.h"
 #include "pwr_manager.h"
@@ -360,6 +361,9 @@ static lv_coord_t s_wfs_launcher_scroll_y = 0;
 static lv_coord_t s_wfs_notif_scroll_y = 0;
 static lv_coord_t s_wfs_cache_scroll_y[WFS_TILE_COUNT] = {0};
 static volatile bool s_wfs_dirty[WFS_TILE_COUNT] = {true, true, true, true, true};
+static const char *s_wfs_dirty_reason[WFS_TILE_COUNT] = {"cold", "cold", "cold", "cold", "cold"};
+static uint32_t s_wfs_tile_dep_rev[WFS_TILE_COUNT] = {1, 1, 1, 1, 1};
+static uint32_t s_wfs_tile_applied_rev[WFS_TILE_COUNT] = {0, 0, 0, 0, 0};
 static volatile bool s_wfs_cc_bright_dirty = false;
 static volatile bool s_wfs_cc_other_dirty = false;
 static uint8_t s_wfs_last_cc_bri = 0;
@@ -367,6 +371,76 @@ static bool s_wfs_last_cc_dnd = false;
 static bool s_wfs_last_cc_rtw = true;
 static bool s_wfs_last_cc_ble = false;
 static int s_wfs_last_cc_soc = -1;
+static uint32_t s_wfs_last_home_steps = 0xFFFFFFFFU;
+static uint16_t s_wfs_last_home_hr = 0xFFFFU;
+static uint8_t  s_wfs_last_home_soc = 0xFFU;
+static bool     s_wfs_last_home_ble = false;
+static bool     s_wfs_home_deps_init = false;
+static uint32_t s_wfs_last_w_steps = 0xFFFFFFFFU;
+static uint32_t s_wfs_last_w_goal = 0xFFFFFFFFU;
+static uint16_t s_wfs_last_w_hr = 0xFFFFU;
+static uint32_t s_wfs_last_notif_gen = 0xFFFFFFFFU;
+static wf_scroll_guard_t s_wf_sg;
+static volatile bool s_wfs_no_warm = false;
+static volatile bool s_wfs_req_diag = false;
+static volatile int  s_wf_scroll_req = -1;
+
+#define WFS_SNAP_LOG_CAP 16
+typedef struct {
+    uint32_t ts_us;
+    const char *role;
+    const char *reason;
+    uint8_t  tile;
+    bool     is_patch;
+    int16_t  scroll_y;
+    uint32_t model_rev;
+    uint32_t dep_rev;
+    uint32_t applied_rev;
+    uint32_t dur_us;
+    uint32_t lock_us;
+    uint32_t drain_us;
+    uint32_t frame_idx;
+} wfs_snap_rec_t;
+static wfs_snap_rec_t s_wfs_snap_log[WFS_SNAP_LOG_CAP];
+static uint32_t s_wfs_snap_seq = 0;
+
+/* Vertical scroll profiler (Widgets=0, Launcher=1, Notif=2, App=3) */
+#define WFS_SCR_EV_CAP 64
+#define WFS_SCR_STAT_CAP 64
+typedef struct {
+    uint32_t ts_us;
+    uint8_t  owner;
+    bool     is_drag;
+    int16_t  y;
+    int16_t  dy;
+    uint32_t spacing_us;
+    uint32_t handler_us;
+    uint32_t te_wait_us;
+    uint32_t age_us;
+    uint32_t area_px;
+} wf_scr_ev_t;
+typedef struct {
+    uint32_t count;
+    uint32_t drag_cnt;
+    uint32_t coast_cnt;
+    uint32_t gt_25ms;
+    uint32_t gt_33ms;
+    uint32_t drag_sp[WFS_SCR_STAT_CAP];
+    size_t   drag_sp_n;
+    uint32_t coast_sp[WFS_SCR_STAT_CAP];
+    size_t   coast_sp_n;
+    int16_t  last_y;
+    uint32_t last_ts_us;
+    bool     has_last;
+} wf_scr_owner_stat_t;
+static wf_scr_owner_stat_t s_wf_scr_stat[4];
+static wf_scr_ev_t s_wf_scr_ev[WFS_SCR_EV_CAP];
+static uint32_t s_wf_scr_ev_seq = 0;
+static uint32_t s_wf_scr_last_sample_ts = 0;
+static bool s_wf_scr_was_pressed = false;
+static uint32_t s_wfs_claim_sync_us = 0;
+static uint32_t s_wfs_last_drag_frame_idx = 0;
+static void wfs_scroll_print_ex(bool dump);
 static volatile uint32_t s_wfs_model_rev = 0;
 static volatile uint32_t s_wfs_widget_sync_us = 0;
 static volatile uint32_t s_wfs_cache_sync_us = 0;
@@ -576,30 +650,82 @@ static void wfs_free_caches(void) {
     if (s_wfs_patch_buf) { free(s_wfs_patch_buf); s_wfs_patch_buf = NULL; }
 }
 
+static void wfs_mark_tile_dirty(wfs_tile_t t, const char *reason) {
+    if (t >= WFS_TILE_COUNT) return;
+    s_wfs_dirty[t] = true;
+    s_wfs_dirty_reason[t] = reason ? reason : "dirty";
+    s_wfs_tile_dep_rev[t]++;
+}
+
+static void wfs_record_snap(const char *role, wfs_tile_t tile, const char *reason,
+                            bool is_patch, int16_t scroll_y, uint32_t model_rev,
+                            uint32_t dep_rev, uint32_t applied_rev,
+                            uint32_t dur_us, uint32_t lock_us, uint32_t drain_us,
+                            uint32_t frame_idx) {
+    uint32_t idx = s_wfs_snap_seq % WFS_SNAP_LOG_CAP;
+    s_wfs_snap_seq++;
+    wfs_snap_rec_t *r = &s_wfs_snap_log[idx];
+    r->ts_us = (uint32_t)esp_timer_get_time();
+    r->role = role ? role : "?";
+    r->reason = reason ? reason : "?";
+    r->tile = (uint8_t)tile;
+    r->is_patch = is_patch;
+    r->scroll_y = scroll_y;
+    r->model_rev = model_rev;
+    r->dep_rev = dep_rev;
+    r->applied_rev = applied_rev;
+    r->dur_us = dur_us;
+    r->lock_us = lock_us;
+    r->drain_us = drain_us;
+    r->frame_idx = frame_idx;
+}
+
 void ui_swipe_on_model_refresh(uint32_t rev) {
     s_wfs_model_rev = rev;
     s_wfs_widget_sync_us = (uint32_t)esp_timer_get_time();
-    s_wfs_dirty[WFS_TILE_HOME] = true;
-    s_wfs_dirty[WFS_TILE_WIDGETS] = true;
-    s_wfs_dirty[WFS_TILE_NOTIF] = true;
 
-    uint8_t bri = dm_get_brightness_pct();
-    bool dnd = dm_get_dnd_en();
-    bool rtw = dm_get_raise_to_wake_en();
-    bool ble = dm_get_ble_connected();
-    int soc = (int)(dm_get_soc_pct() + 0.5f) * (dm_get_is_charging() ? 1 : -1);
+    uint32_t steps = dm_get_steps();
+    uint32_t goal = dm_get_steps_goal();
+    uint16_t hr = dm_get_hr_bpm();
+    uint8_t  bri = dm_get_brightness_pct();
+    bool     dnd = dm_get_dnd_en();
+    bool     rtw = dm_get_raise_to_wake_en();
+    bool     ble = dm_get_ble_connected();
+    int      soc_s = (int)(dm_get_soc_pct() + 0.5f) * (dm_get_is_charging() ? 1 : -1);
+    uint8_t  soc_u = (uint8_t)(dm_get_soc_pct() + 0.5f);
+    uint32_t ngen = dm_notif_generation();
+
+    if (!s_wfs_home_deps_init || steps != s_wfs_last_home_steps || hr != s_wfs_last_home_hr ||
+        soc_u != s_wfs_last_home_soc || ble != s_wfs_last_home_ble) {
+        s_wfs_home_deps_init = true;
+        s_wfs_last_home_steps = steps;
+        s_wfs_last_home_hr = hr;
+        s_wfs_last_home_soc = soc_u;
+        s_wfs_last_home_ble = ble;
+        wfs_mark_tile_dirty(WFS_TILE_HOME, "home_dep");
+    }
+    if (steps != s_wfs_last_w_steps || goal != s_wfs_last_w_goal || hr != s_wfs_last_w_hr) {
+        s_wfs_last_w_steps = steps;
+        s_wfs_last_w_goal = goal;
+        s_wfs_last_w_hr = hr;
+        wfs_mark_tile_dirty(WFS_TILE_WIDGETS, "widget_dep");
+    }
+    if (ngen != s_wfs_last_notif_gen) {
+        s_wfs_last_notif_gen = ngen;
+        wfs_mark_tile_dirty(WFS_TILE_NOTIF, "notif_gen");
+    }
     if (bri != s_wfs_last_cc_bri) {
         s_wfs_last_cc_bri = bri;
         s_wfs_cc_bright_dirty = true;
-        s_wfs_dirty[WFS_TILE_CC] = true;
+        wfs_mark_tile_dirty(WFS_TILE_CC, "cc_bri");
     }
-    if (dnd != s_wfs_last_cc_dnd || rtw != s_wfs_last_cc_rtw || ble != s_wfs_last_cc_ble || soc != s_wfs_last_cc_soc) {
+    if (dnd != s_wfs_last_cc_dnd || rtw != s_wfs_last_cc_rtw || ble != s_wfs_last_cc_ble || soc_s != s_wfs_last_cc_soc) {
         s_wfs_last_cc_dnd = dnd;
         s_wfs_last_cc_rtw = rtw;
         s_wfs_last_cc_ble = ble;
-        s_wfs_last_cc_soc = soc;
+        s_wfs_last_cc_soc = soc_s;
         s_wfs_cc_other_dirty = true;
-        s_wfs_dirty[WFS_TILE_CC] = true;
+        wfs_mark_tile_dirty(WFS_TILE_CC, "cc_other");
     }
 }
 
@@ -644,6 +770,7 @@ static bool wfs_patch_cc_bright_row(void) {
 
     lv_disp_t *refr_ori = _lv_refr_get_disp_refreshing();
     uint32_t rev_snap = dm_get_ui_rev();
+    uint32_t dep_snap = s_wfs_tile_dep_rev[WFS_TILE_CC];
     _lv_refr_set_disp_refreshing(&fake_disp);
     lv_obj_redraw(draw_ctx, ui_tile_cc_obj);
     _lv_refr_set_disp_refreshing(refr_ori);
@@ -653,13 +780,15 @@ static bool wfs_patch_cc_bright_row(void) {
 
     memcpy(s_wfs_cache[WFS_TILE_CC] + (size_t)row_y * LCD_W, s_wfs_patch_buf, row_bytes);
     s_wfs_cache_rev[WFS_TILE_CC] = rev_snap;
+    s_wfs_tile_applied_rev[WFS_TILE_CC] = dep_snap;
     s_wfs_cache_gen[WFS_TILE_CC]++;
     s_wfs_cache_scroll_y[WFS_TILE_CC] = 0;
     s_wfs_cache_sync_us = (uint32_t)esp_timer_get_time();
-    if (dm_get_ui_rev() == rev_snap) {
+    if (s_wfs_tile_dep_rev[WFS_TILE_CC] == dep_snap) {
         s_wfs_cc_bright_dirty = false;
         if (!s_wfs_cc_other_dirty) {
             s_wfs_dirty[WFS_TILE_CC] = false;
+            s_wfs_dirty_reason[WFS_TILE_CC] = "clean";
         }
     }
     return true;
@@ -679,40 +808,73 @@ static lv_coord_t wfs_tile_scroll_y(wfs_tile_t tile) {
     }
 }
 
+static int wfs_sg_slot_for_tile(wfs_tile_t tile) {
+    if (tile == WFS_TILE_WIDGETS) return 0;
+    if (tile == WFS_TILE_LAUNCHER) return 1;
+    if (tile == WFS_TILE_NOTIF) return 2;
+    return -1;
+}
+
 static void wfs_tile_scroll_event_cb(lv_event_t *e) {
     wfs_tile_t tile = (wfs_tile_t)(uintptr_t)lv_event_get_user_data(e);
     if (tile >= WFS_TILE_COUNT) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    int slot = wfs_sg_slot_for_tile(tile);
+    uint32_t now_us = (uint32_t)esp_timer_get_time();
+    if (code == LV_EVENT_DELETE) {
+        if (slot >= 0) wf_sg_reset_slot(&s_wf_sg, slot);
+        return;
+    }
     lv_coord_t sy = wfs_tile_scroll_y(tile);
+    if (code == LV_EVENT_SCROLL_BEGIN) {
+        if (slot >= 0) wf_sg_on_scroll_begin(&s_wf_sg, slot, sy, now_us);
+    } else if (code == LV_EVENT_SCROLL_END) {
+        if (slot >= 0) wf_sg_on_scroll_end(&s_wf_sg, slot, sy, now_us);
+    } else {
+        if (slot >= 0) wf_sg_on_scroll(&s_wf_sg, slot, sy, now_us);
+    }
     if (tile == WFS_TILE_WIDGETS) s_wfs_widgets_scroll_y = sy;
     else if (tile == WFS_TILE_LAUNCHER) s_wfs_launcher_scroll_y = sy;
     else if (tile == WFS_TILE_NOTIF) s_wfs_notif_scroll_y = sy;
     if (sy != s_wfs_cache_scroll_y[tile]) {
-        s_wfs_dirty[tile] = true;
+        wfs_mark_tile_dirty(tile, "scroll");
     }
 }
 
-static bool wfs_sync_tile_cache(wfs_tile_t tile) {
+static bool wfs_sync_tile_cache_ex(wfs_tile_t tile, const char *role, uint32_t lock_us, uint32_t frame_idx) {
     if (tile >= WFS_TILE_COUNT) return false;
     lv_obj_t *obj = wfs_tile_obj(tile);
     if (!obj || !s_wfs_cache[tile]) return false;
 
+    uint32_t t0 = (uint32_t)esp_timer_get_time();
     uint32_t rev_snap = dm_get_ui_rev();
+    uint32_t dep_snap = s_wfs_tile_dep_rev[tile];
     lv_coord_t sy_snap = wfs_tile_scroll_y(tile);
+    const char *reason = s_wfs_cache_valid[tile] ? s_wfs_dirty_reason[tile] : "cold";
+
     if (tile == WFS_TILE_CC && s_wfs_cache_valid[tile] && s_wfs_cc_bright_dirty && !s_wfs_cc_other_dirty &&
         s_wfs_cache_scroll_y[tile] == 0) {
-        if (wfs_patch_cc_bright_row()) return true;
+        if (wfs_patch_cc_bright_row()) {
+            uint32_t dur = (uint32_t)esp_timer_get_time() - t0;
+            wfs_record_snap(role, tile, "cc_bri", true, (int16_t)sy_snap, rev_snap,
+                            dep_snap, s_wfs_tile_applied_rev[tile], dur, lock_us, 0, frame_idx);
+            return true;
+        }
     }
 
     size_t img_bytes = (size_t)LCD_W * LCD_H * sizeof(uint16_t);
     lv_img_dsc_t dsc;
     if (lv_snapshot_take_to_buf(obj, LV_IMG_CF_TRUE_COLOR, &dsc, s_wfs_cache[tile], img_bytes) == LV_RES_OK) {
+        uint32_t dur = (uint32_t)esp_timer_get_time() - t0;
         s_wfs_cache_valid[tile] = true;
         s_wfs_cache_rev[tile] = rev_snap;
+        s_wfs_tile_applied_rev[tile] = dep_snap;
         s_wfs_cache_gen[tile]++;
         s_wfs_cache_scroll_y[tile] = sy_snap;
         s_wfs_cache_sync_us = (uint32_t)esp_timer_get_time();
-        if (dm_get_ui_rev() == rev_snap && wfs_tile_scroll_y(tile) == sy_snap) {
+        if (s_wfs_tile_dep_rev[tile] == dep_snap && wfs_tile_scroll_y(tile) == sy_snap) {
             s_wfs_dirty[tile] = false;
+            s_wfs_dirty_reason[tile] = "clean";
             if (tile == WFS_TILE_CC) {
                 s_wfs_cc_bright_dirty = false;
                 s_wfs_cc_other_dirty = false;
@@ -720,6 +882,8 @@ static bool wfs_sync_tile_cache(wfs_tile_t tile) {
         } else {
             s_wfs_dirty[tile] = true;
         }
+        wfs_record_snap(role, tile, reason, false, (int16_t)sy_snap, rev_snap,
+                        dep_snap, s_wfs_tile_applied_rev[tile], dur, lock_us, 0, frame_idx);
         return true;
     }
     return false;
@@ -759,17 +923,18 @@ static bool wfs_is_screen_transition_active(void) {
 }
 
 static bool wfs_tile_needs_sync(wfs_tile_t t, uint32_t cur_rev, bool allow_native_cc_bri_only) {
+    (void)cur_rev;
     if (t >= WFS_TILE_COUNT) return true;
     if (!s_wfs_cache[t] || !s_wfs_cache_valid[t]) return true;
     lv_coord_t sy = wfs_tile_scroll_y(t);
     if (sy != s_wfs_cache_scroll_y[t]) {
-        s_wfs_dirty[t] = true;
+        wfs_mark_tile_dirty(t, "scroll");
         return true;
     }
     if (allow_native_cc_bri_only && t == WFS_TILE_CC && !s_wfs_cc_other_dirty) {
         return false;
     }
-    return (s_wfs_dirty[t] || s_wfs_cache_rev[t] != cur_rev);
+    return (s_wfs_dirty[t] || s_wfs_tile_applied_rev[t] != s_wfs_tile_dep_rev[t]);
 }
 
 static bool wfs_is_gesture_eligible(void) {
@@ -784,27 +949,23 @@ static bool wfs_is_gesture_eligible(void) {
 }
 
 static void wfs_warm_caches_if_idle(void) {
+    if (s_wfs_no_warm) return;
     if (s_wfs_arb.mode != WFS_MODE_CACHED || s_wfs_arb.state != WFS_IDLE) return;
     if (!lvgl_ready || s_display_sleeping || ui_apps_is_open() || !ui_scr_main || lv_scr_act() != ui_scr_main) return;
     if (wfs_is_screen_transition_active() || !ui_tile_home_obj || !ui_tile_widgets_obj) return;
     if (ui_main_tileview && (lv_obj_is_scrolling(ui_main_tileview) || lv_anim_get(ui_main_tileview, NULL) != NULL)) return;
-    if (!wfs_ensure_caches()) return;
 
-    lv_coord_t sy_w = wfs_tile_scroll_y(WFS_TILE_WIDGETS);
-    if (sy_w != s_wfs_widgets_scroll_y) {
-        s_wfs_widgets_scroll_y = sy_w;
-        s_wfs_dirty[WFS_TILE_WIDGETS] = true;
+    lv_obj_t *notif_sc = ui_notif_get_scroll_obj();
+    bool child_scr = (ui_tile_widgets_obj && lv_obj_is_scrolling(ui_tile_widgets_obj)) ||
+                     (ui_tile_launcher_obj && lv_obj_is_scrolling(ui_tile_launcher_obj)) ||
+                     (notif_sc && lv_obj_is_scrolling(notif_sc));
+    bool child_anim = (ui_tile_widgets_obj && lv_anim_get(ui_tile_widgets_obj, NULL) != NULL) ||
+                      (ui_tile_launcher_obj && lv_anim_get(ui_tile_launcher_obj, NULL) != NULL) ||
+                      (notif_sc && lv_anim_get(notif_sc, NULL) != NULL);
+    if (!wf_sg_can_warm(&s_wf_sg, (uint32_t)esp_timer_get_time(), WF_SG_DEFAULT_SETTLE_US, child_scr, child_anim)) {
+        return;
     }
-    lv_coord_t sy_l = wfs_tile_scroll_y(WFS_TILE_LAUNCHER);
-    if (sy_l != s_wfs_launcher_scroll_y) {
-        s_wfs_launcher_scroll_y = sy_l;
-        s_wfs_dirty[WFS_TILE_LAUNCHER] = true;
-    }
-    lv_coord_t sy_n = wfs_tile_scroll_y(WFS_TILE_NOTIF);
-    if (sy_n != s_wfs_notif_scroll_y) {
-        s_wfs_notif_scroll_y = sy_n;
-        s_wfs_dirty[WFS_TILE_NOTIF] = true;
-    }
+    if (!wfs_ensure_caches()) return;
 
     wfs_tile_t act = wfs_active_tile();
     wfs_tile_t order[WFS_TILE_COUNT] = {
@@ -821,11 +982,12 @@ static void wfs_warm_caches_if_idle(void) {
         }
     }
 
+    uint32_t cur_rev = dm_get_ui_rev();
     for (int i = 0; i < WFS_TILE_COUNT; i++) {
         wfs_tile_t t = order[i];
         lv_obj_t *obj = wfs_tile_obj(t);
-        if (obj && (s_wfs_dirty[t] || !s_wfs_cache_valid[t] || wfs_tile_scroll_y(t) != s_wfs_cache_scroll_y[t])) {
-            wfs_sync_tile_cache(t);
+        if (obj && wfs_tile_needs_sync(t, cur_rev, false)) {
+            wfs_sync_tile_cache_ex(t, "warm", 0, 0);
             break; // Warm 1 tile per idle pass
         }
     }
@@ -872,21 +1034,24 @@ static void wfs_render_band_frame(int16_t disp_px, uint32_t sample_ts_us) {
     bool need_ot = wfs_tile_needs_sync(ot, cur_rev, use_native_row);
     bool need_tt = wfs_tile_needs_sync(tt, cur_rev, use_native_row);
     if (need_ot || need_tt) {
+        uint32_t t_lk0 = (uint32_t)esp_timer_get_time();
         if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(5)) != pdTRUE) {
             (void)wfs_abort_cached_sync_fail();
             return;
         }
+        uint32_t lock_us = (uint32_t)esp_timer_get_time() - t_lk0;
         cur_rev = dm_get_ui_rev();
         frame_bri = dm_get_brightness_pct();
         bool ok = true;
-        if (need_ot) ok = wfs_sync_tile_cache(ot);
-        if (ok && need_tt) ok = wfs_sync_tile_cache(tt);
+        if (need_ot) ok = wfs_sync_tile_cache_ex(ot, "prep", lock_us, s_wfs_last_drag_frame_idx);
+        if (ok && need_tt) ok = wfs_sync_tile_cache_ex(tt, "prep", lock_us, s_wfs_last_drag_frame_idx);
         xSemaphoreGive(lvgl_mutex);
         if (!ok) {
             (void)wfs_abort_cached_sync_fail();
             return;
         }
     }
+    s_wfs_last_drag_frame_idx++;
 
     if (s_wfs_stats.first_band_us == 0) {
         s_wfs_first_frame_rev = use_native_row ? cur_rev : s_wfs_cache_rev[tt];
@@ -1052,6 +1217,12 @@ static void my_touch_read_cb(lv_indev_drv_t *indev_drv, lv_indev_data_t *data) {
     uint16_t tx = 0, ty = 0;
     uint32_t sample_ts_us = 0;
     bool pressed = touch_read_ts(&tx, &ty, &sample_ts_us);
+    wf_sg_on_touch(&s_wf_sg, pressed, sample_ts_us);
+    s_wf_scr_was_pressed = pressed;
+    s_wf_scr_last_sample_ts = sample_ts_us;
+    if (!ui_scr_main || lv_scr_act() != ui_scr_main) {
+        wf_sg_on_screen_change(&s_wf_sg);
+    }
     data->point.x = (lv_coord_t)tx;
     data->point.y = (lv_coord_t)ty;
     if (ui_gesture_process_touch(pressed, (lv_coord_t)tx, (lv_coord_t)ty)) {
@@ -1090,12 +1261,15 @@ static void my_touch_read_cb(lv_indev_drv_t *indev_drv, lv_indev_data_t *data) {
                 bool use_native_row = ((s_wf_render_mode == WF_RENDER_NATIVE || s_wf_render_mode == WF_RENDER_HYBRID) &&
                                        (s_wfs_arb.origin_tile == WFS_TILE_CC || s_wfs_arb.target_tile == WFS_TILE_CC));
                 bool pair_ok = true;
+                uint32_t t_cl0 = (uint32_t)esp_timer_get_time();
                 if (wfs_tile_needs_sync(s_wfs_arb.origin_tile, cur_rev, use_native_row)) {
-                    pair_ok = wfs_sync_tile_cache(s_wfs_arb.origin_tile);
+                    pair_ok = wfs_sync_tile_cache_ex(s_wfs_arb.origin_tile, "claim", 0, 0);
                 }
                 if (pair_ok && wfs_tile_needs_sync(s_wfs_arb.target_tile, cur_rev, use_native_row)) {
-                    pair_ok = wfs_sync_tile_cache(s_wfs_arb.target_tile);
+                    pair_ok = wfs_sync_tile_cache_ex(s_wfs_arb.target_tile, "claim", 0, 0);
                 }
+                s_wfs_claim_sync_us = (uint32_t)esp_timer_get_time() - t_cl0;
+                s_wfs_last_drag_frame_idx = 0;
                 if (!pair_ok) {
                     s_wfs_sync_failures++;
                     if (s_wfs_hist_cur >= 0) {
@@ -1441,6 +1615,22 @@ static void lvgl_display_task(void *pvParameters) {
             s_wfs_req_status = false;
             ui_wf_swipe_print_status();
         }
+        if (s_wfs_req_diag) {
+            s_wfs_req_diag = false;
+            ui_wf_swipe_print_status();
+        }
+        if (s_wf_scroll_req >= 0) {
+            int sreq = s_wf_scroll_req;
+            s_wf_scroll_req = -1;
+            if (sreq == 1) {
+                memset(s_wf_scr_stat, 0, sizeof(s_wf_scr_stat));
+                s_wf_scr_ev_seq = 0;
+                printf("[WFSCROLL] Reset (nowarm=%d)\n", s_wfs_no_warm ? 1 : 0);
+                fflush(stdout);
+            } else {
+                wfs_scroll_print_ex(sreq == 2);
+            }
+        }
         if (s_wf_req_render_status) {
             s_wf_req_render_status = false;
             ui_wf_render_print_status();
@@ -1590,6 +1780,57 @@ static void lvgl_display_task(void *pvParameters) {
             uint32_t frame_dt = (uint32_t)(t1 - t0);
             if (display_consume_partial_abort() && lv_scr_act()) {
                 lv_obj_invalidate(lv_scr_act());
+            }
+            /* Vertical scroll profiler (Widgets=0, Launcher=1, Notif=2, App=3) */
+            if (!wfs_arb_is_busy(&s_wfs_arb)) {
+                int s_owner = -1;
+                lv_coord_t s_y = 0;
+                if (ui_apps_is_open() && lv_scr_act() && lv_scr_act() != ui_scr_main) {
+                    s_owner = 3;
+                    s_y = lv_obj_get_scroll_y(lv_scr_act());
+                } else if (ui_scr_main && lv_scr_act() == ui_scr_main) {
+                    wfs_tile_t act_t = wfs_active_tile();
+                    if (act_t == WFS_TILE_WIDGETS) { s_owner = 0; s_y = wfs_tile_scroll_y(WFS_TILE_WIDGETS); }
+                    else if (act_t == WFS_TILE_LAUNCHER) { s_owner = 1; s_y = wfs_tile_scroll_y(WFS_TILE_LAUNCHER); }
+                    else if (act_t == WFS_TILE_NOTIF) { s_owner = 2; s_y = wfs_tile_scroll_y(WFS_TILE_NOTIF); }
+                }
+                if (s_owner >= 0) {
+                    wf_scr_owner_stat_t *st = &s_wf_scr_stat[s_owner];
+                    uint32_t done_us = 0, dur_us = 0;
+                    uint32_t now_us = (display_get_last_tx_completion(&done_us, &dur_us) && done_us > 0) ? done_us : (uint32_t)t1;
+                    if (st->has_last && s_y != st->last_y) {
+                        uint32_t sp = (uint32_t)(now_us - st->last_ts_us);
+                        if (sp <= 250000U) {
+                            st->count++;
+                            if (sp > 25000U) st->gt_25ms++;
+                            if (sp > 33000U) st->gt_33ms++;
+                            if (s_wf_scr_was_pressed) {
+                                st->drag_cnt++;
+                                if (st->drag_sp_n < WFS_SCR_STAT_CAP) st->drag_sp[st->drag_sp_n++] = sp;
+                            } else {
+                                st->coast_cnt++;
+                                if (st->coast_sp_n < WFS_SCR_STAT_CAP) st->coast_sp[st->coast_sp_n++] = sp;
+                            }
+                            wf_scr_ev_t *ev = &s_wf_scr_ev[s_wf_scr_ev_seq % WFS_SCR_EV_CAP];
+                            s_wf_scr_ev_seq++;
+                            ev->ts_us = now_us;
+                            ev->owner = (uint8_t)s_owner;
+                            ev->is_drag = s_wf_scr_was_pressed;
+                            ev->y = (int16_t)s_y;
+                            ev->dy = (int16_t)(s_y - st->last_y);
+                            ev->spacing_us = sp;
+                            ev->handler_us = frame_dt;
+                            ev->te_wait_us = s_cur_te_wait_us;
+                            ev->age_us = (s_wf_scr_was_pressed && s_wf_scr_last_sample_ts > 0) ? (uint32_t)(t1 - s_wf_scr_last_sample_ts) : 0;
+                            ev->area_px = (uint32_t)(s_last_flushed_area_w * s_last_flushed_area_h);
+                        }
+                        st->last_ts_us = now_us;
+                    } else if (!st->has_last) {
+                        st->has_last = true;
+                        st->last_ts_us = now_us;
+                    }
+                    st->last_y = (int16_t)s_y;
+                }
             }
 #if WF_FRAME_TRACE
             wf_trace_post_handler(frame_dt);
@@ -1870,17 +2111,24 @@ void ui_integration_init(void) {
     ui_init();
     ui_aod_init();
     wf_adapter_init_font_inter_med_28(&s_wf_font);
+    wf_sg_init(&s_wf_sg);
     if (ui_tile_widgets_obj) {
+        lv_obj_add_event_cb(ui_tile_widgets_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_BEGIN, (void *)(uintptr_t)WFS_TILE_WIDGETS);
         lv_obj_add_event_cb(ui_tile_widgets_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL, (void *)(uintptr_t)WFS_TILE_WIDGETS);
         lv_obj_add_event_cb(ui_tile_widgets_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_END, (void *)(uintptr_t)WFS_TILE_WIDGETS);
+        lv_obj_add_event_cb(ui_tile_widgets_obj, wfs_tile_scroll_event_cb, LV_EVENT_DELETE, (void *)(uintptr_t)WFS_TILE_WIDGETS);
     }
     if (ui_tile_launcher_obj) {
+        lv_obj_add_event_cb(ui_tile_launcher_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_BEGIN, (void *)(uintptr_t)WFS_TILE_LAUNCHER);
         lv_obj_add_event_cb(ui_tile_launcher_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL, (void *)(uintptr_t)WFS_TILE_LAUNCHER);
         lv_obj_add_event_cb(ui_tile_launcher_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_END, (void *)(uintptr_t)WFS_TILE_LAUNCHER);
+        lv_obj_add_event_cb(ui_tile_launcher_obj, wfs_tile_scroll_event_cb, LV_EVENT_DELETE, (void *)(uintptr_t)WFS_TILE_LAUNCHER);
     }
     if (ui_notif_get_scroll_obj()) {
+        lv_obj_add_event_cb(ui_notif_get_scroll_obj(), wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_BEGIN, (void *)(uintptr_t)WFS_TILE_NOTIF);
         lv_obj_add_event_cb(ui_notif_get_scroll_obj(), wfs_tile_scroll_event_cb, LV_EVENT_SCROLL, (void *)(uintptr_t)WFS_TILE_NOTIF);
         lv_obj_add_event_cb(ui_notif_get_scroll_obj(), wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_END, (void *)(uintptr_t)WFS_TILE_NOTIF);
+        lv_obj_add_event_cb(ui_notif_get_scroll_obj(), wfs_tile_scroll_event_cb, LV_EVENT_DELETE, (void *)(uintptr_t)WFS_TILE_NOTIF);
     }
 
     // 7. Bind Control Center Brightness Slider (ui_cc_bright_slider)
@@ -1953,7 +2201,7 @@ void ui_update_time(uint8_t hour, uint8_t min, uint8_t sec, const char *date_str
         s_last_m = min;
         s_last_s = sec;
         ui_wf_update_time(hour, min, sec, s_last_date);
-        s_wfs_dirty[WFS_TILE_HOME] = true;
+        wfs_mark_tile_dirty(WFS_TILE_HOME, "time");
     }
 
     ui_lvgl_unlock();
@@ -1968,13 +2216,11 @@ void ui_update_battery(float voltage, float percentage, bool is_charging) {
 
     uint8_t pct_i = (uint8_t)(percentage + 0.5f);
     if (!ui_lvgl_lock()) return;
+    bool batt_chg = (pct_i != s_cur_batt);
     s_cur_batt = pct_i;
     ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, ble_manager_is_connected());
     ui_core_refresh_live();
-    s_wfs_dirty[WFS_TILE_HOME] = true;
-    s_wfs_dirty[WFS_TILE_WIDGETS] = true;
-    s_wfs_dirty[WFS_TILE_NOTIF] = true;
-    s_wfs_dirty[WFS_TILE_CC] = true;
+    if (batt_chg) wfs_mark_tile_dirty(WFS_TILE_HOME, "batt");
     ui_lvgl_unlock();
 }
 
@@ -1983,14 +2229,15 @@ void ui_update_health(uint32_t steps, uint16_t bpm, uint8_t spo2, uint16_t co2) 
     (void)co2;
     if (!lvgl_ready || s_display_sleeping) return;
     if (!ui_lvgl_lock()) return;
+    bool h_chg = (steps != s_cur_steps || bpm != s_cur_bpm);
     s_cur_steps = steps;
     s_cur_bpm = bpm;
     ui_wf_update_metrics(s_cur_steps, s_cur_bpm, s_cur_batt, ble_manager_is_connected());
     ui_core_refresh_live();
-    s_wfs_dirty[WFS_TILE_HOME] = true;
-    s_wfs_dirty[WFS_TILE_WIDGETS] = true;
-    s_wfs_dirty[WFS_TILE_NOTIF] = true;
-    s_wfs_dirty[WFS_TILE_CC] = true;
+    if (h_chg) {
+        wfs_mark_tile_dirty(WFS_TILE_HOME, "health");
+        wfs_mark_tile_dirty(WFS_TILE_WIDGETS, "health");
+    }
     ui_lvgl_unlock();
 }
 
@@ -2768,6 +3015,10 @@ bool ui_wf_swipe_request(const char *cmd) {
         s_wfs_req_status = true;
         return true;
     }
+    if (strcmp(cmd, "diag") == 0) {
+        s_wfs_req_diag = true;
+        return true;
+    }
     return false;
 }
 
@@ -2837,13 +3088,40 @@ void ui_wf_swipe_print_status(void) {
            (unsigned long)s_wfs_arb.cache_hits, (unsigned long)s_wfs_rendered_frames,
            (unsigned long)s_wfs_arb.cache_misses, (unsigned long)s_wfs_sync_failures,
            wfs_fallback_str(s_wfs_arb.last_fallback));
-    printf("  rev: model=%lu cc_cache=%lu sy(w=%d,l=%d,n=%d) sync_us(widget=%lu,cache=%lu)\n",
+    printf("  rev: model=%lu cc_cache=%lu dep=[%lu,%lu,%lu,%lu,%lu] app=[%lu,%lu,%lu,%lu,%lu] dirty=[%d,%d,%d,%d,%d] sy(w=%d,l=%d,n=%d) sync_us(widget=%lu,cache=%lu) claim_sync_us=%lu\n",
            (unsigned long)dm_get_ui_rev(), (unsigned long)s_wfs_cache_rev[WFS_TILE_CC],
+           (unsigned long)s_wfs_tile_dep_rev[0], (unsigned long)s_wfs_tile_dep_rev[1],
+           (unsigned long)s_wfs_tile_dep_rev[2], (unsigned long)s_wfs_tile_dep_rev[3],
+           (unsigned long)s_wfs_tile_dep_rev[4],
+           (unsigned long)s_wfs_tile_applied_rev[0], (unsigned long)s_wfs_tile_applied_rev[1],
+           (unsigned long)s_wfs_tile_applied_rev[2], (unsigned long)s_wfs_tile_applied_rev[3],
+           (unsigned long)s_wfs_tile_applied_rev[4],
+           s_wfs_dirty[0] ? 1 : 0, s_wfs_dirty[1] ? 1 : 0, s_wfs_dirty[2] ? 1 : 0,
+           s_wfs_dirty[3] ? 1 : 0, s_wfs_dirty[4] ? 1 : 0,
            (int)s_wfs_cache_scroll_y[WFS_TILE_WIDGETS], (int)s_wfs_cache_scroll_y[WFS_TILE_LAUNCHER],
            (int)s_wfs_cache_scroll_y[WFS_TILE_NOTIF],
-           (unsigned long)s_wfs_widget_sync_us, (unsigned long)s_wfs_cache_sync_us);
+           (unsigned long)s_wfs_widget_sync_us, (unsigned long)s_wfs_cache_sync_us,
+           (unsigned long)s_wfs_claim_sync_us);
+    printf("  sg: suppressed=%lu pending=%d nowarm=%d touch=%d\n",
+           (unsigned long)s_wf_sg.suppressed_count,
+           s_wf_sg.pending_warm ? 1 : 0,
+           s_wfs_no_warm ? 1 : 0,
+           s_wf_sg.touch_pressed ? 1 : 0);
     printf("  last_drag: %s\n", s_wfs_last_report);
     printf("  last_pipe: %s\n", s_wfs_last_pipe);
+    uint32_t scnt = (s_wfs_snap_seq < WFS_SNAP_LOG_CAP) ? s_wfs_snap_seq : WFS_SNAP_LOG_CAP;
+    printf("  snap (latest %lu):", (unsigned long)scnt);
+    for (uint32_t k = 0; k < scnt; k++) {
+        uint32_t idx = (s_wfs_snap_seq - scnt + k) % WFS_SNAP_LOG_CAP;
+        const wfs_snap_rec_t *r = &s_wfs_snap_log[idx];
+        printf(" [%s t=%u %s %s sy=%d m=%lu/d=%lu/a=%lu dur=%lu lk=%lu dr=%lu f=%lu]",
+               r->role ? r->role : "?", (unsigned)r->tile, r->reason ? r->reason : "?",
+               r->is_patch ? "P" : "F", (int)r->scroll_y,
+               (unsigned long)r->model_rev, (unsigned long)r->dep_rev, (unsigned long)r->applied_rev,
+               (unsigned long)r->dur_us, (unsigned long)r->lock_us,
+               (unsigned long)r->drain_us, (unsigned long)r->frame_idx);
+    }
+    printf("\n");
     printf("  hist (latest %d):", (s_wfs_hist_seq < WFS_HIST_CAP) ? (int)s_wfs_hist_seq : WFS_HIST_CAP);
     uint32_t count = (s_wfs_hist_seq < WFS_HIST_CAP) ? s_wfs_hist_seq : WFS_HIST_CAP;
     for (uint32_t k = 0; k < count; k++) {
@@ -2870,6 +3148,81 @@ void ui_wf_swipe_print_status(void) {
            heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
            heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     fflush(stdout);
+}
+
+static void wfs_scroll_print_ex(bool dump) {
+    static const char *const k_names[4] = { "Widgets", "Launcher", "Notif", "App" };
+    printf("[WFSCROLL] nowarm=%d sg(suppressed=%lu,pending=%d,touch=%d)\n",
+           s_wfs_no_warm ? 1 : 0,
+           (unsigned long)s_wf_sg.suppressed_count,
+           s_wf_sg.pending_warm ? 1 : 0,
+           s_wf_sg.touch_pressed ? 1 : 0);
+    for (int i = 0; i < 4; i++) {
+        const wf_scr_owner_stat_t *st = &s_wf_scr_stat[i];
+        uint32_t dp50 = wfs_pct(st->drag_sp, st->drag_sp_n, 50);
+        uint32_t dp95 = wfs_pct(st->drag_sp, st->drag_sp_n, 95);
+        uint32_t dmax = wfs_pct(st->drag_sp, st->drag_sp_n, 100);
+        uint32_t cp50 = wfs_pct(st->coast_sp, st->coast_sp_n, 50);
+        uint32_t cp95 = wfs_pct(st->coast_sp, st->coast_sp_n, 95);
+        uint32_t cmax = wfs_pct(st->coast_sp, st->coast_sp_n, 100);
+        printf("  %-8s n=%lu (drag=%lu,coast=%lu) >25ms=%lu >33ms=%lu drag=%lu/%lu/%luus coast=%lu/%lu/%luus y=%d\n",
+               k_names[i], (unsigned long)st->count,
+               (unsigned long)st->drag_cnt, (unsigned long)st->coast_cnt,
+               (unsigned long)st->gt_25ms, (unsigned long)st->gt_33ms,
+               (unsigned long)dp50, (unsigned long)dp95, (unsigned long)dmax,
+               (unsigned long)cp50, (unsigned long)cp95, (unsigned long)cmax,
+               (int)st->last_y);
+    }
+    if (dump) {
+        uint32_t ecnt = (s_wf_scr_ev_seq < WFS_SCR_EV_CAP) ? s_wf_scr_ev_seq : WFS_SCR_EV_CAP;
+        printf("  events (latest %lu):\n", (unsigned long)ecnt);
+        for (uint32_t k = 0; k < ecnt; k++) {
+            uint32_t idx = (s_wf_scr_ev_seq - ecnt + k) % WFS_SCR_EV_CAP;
+            const wf_scr_ev_t *ev = &s_wf_scr_ev[idx];
+            printf("    [%lu] %-8s %s y=%d dy=%d sp=%luus h=%luus te=%luus age=%luus area=%lu\n",
+                   (unsigned long)(s_wf_scr_ev_seq - ecnt + k),
+                   (ev->owner < 4) ? k_names[ev->owner] : "?",
+                   ev->is_drag ? "drag " : "coast",
+                   (int)ev->y, (int)ev->dy,
+                   (unsigned long)ev->spacing_us, (unsigned long)ev->handler_us,
+                   (unsigned long)ev->te_wait_us, (unsigned long)ev->age_us,
+                   (unsigned long)ev->area_px);
+        }
+    }
+    fflush(stdout);
+}
+
+bool ui_wf_scroll_request(const char *cmd) {
+    if (!cmd) return false;
+    if (strcmp(cmd, "status") == 0) {
+        s_wf_scroll_req = 0;
+        return true;
+    }
+    if (strcmp(cmd, "reset") == 0) {
+        s_wf_scroll_req = 1;
+        return true;
+    }
+    if (strcmp(cmd, "dump") == 0) {
+        s_wf_scroll_req = 2;
+        return true;
+    }
+    if (strcmp(cmd, "nowarm 0") == 0) {
+        s_wfs_no_warm = false;
+        printf("[WFSCROLL] nowarm=0\n");
+        fflush(stdout);
+        return true;
+    }
+    if (strcmp(cmd, "nowarm 1") == 0) {
+        s_wfs_no_warm = true;
+        printf("[WFSCROLL] nowarm=1\n");
+        fflush(stdout);
+        return true;
+    }
+    return false;
+}
+
+void ui_wf_scroll_print_status(void) {
+    wfs_scroll_print_ex(false);
 }
 
 

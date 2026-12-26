@@ -21,6 +21,7 @@ idf_component_register(
         "wf_slide.c"
         "wf_swipe_arb.c"
         "wf_gfx_adapter.c"
+        "wf_scroll_guard.c"
         ${UI_SRCS}
     INCLUDE_DIRS
         "."

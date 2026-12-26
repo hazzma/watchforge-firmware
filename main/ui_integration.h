@@ -53,6 +53,8 @@ bool ui_wf_swipe_request(const char *cmd);
 void ui_wf_swipe_print_status(void);
 bool ui_wf_render_request(const char *cmd);
 void ui_wf_render_print_status(void);
+bool ui_wf_scroll_request(const char *cmd);
+void ui_wf_scroll_print_status(void);
 
 struct wifi_scanned_ap_s;
 void ui_update_wifi_scan_results(uint16_t count, const void *ap_list_ptr);
