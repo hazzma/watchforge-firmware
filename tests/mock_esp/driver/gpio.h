@@ -24,6 +24,11 @@ esp_err_t gpio_install_isr_service(int flags);
 esp_err_t gpio_isr_handler_add(int pin, void (*fn)(void *), void *arg);
 esp_err_t gpio_intr_disable(int pin);
 esp_err_t gpio_intr_enable(int pin);
+typedef int gpio_num_t;
+#define GPIO_PULLDOWN_ONLY 1
+#define GPIO_PULLUP_ONLY 2
 static inline esp_err_t gpio_hold_dis(int pin) { (void)pin; return ESP_OK; }
 static inline esp_err_t gpio_hold_en(int pin) { (void)pin; return ESP_OK; }
+static inline esp_err_t gpio_set_pull_mode(gpio_num_t pin, int mode) { (void)pin; (void)mode; return ESP_OK; }
+static inline int gpio_get_level(gpio_num_t pin) { (void)pin; return 0; }
 #endif

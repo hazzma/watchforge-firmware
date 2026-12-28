@@ -94,6 +94,9 @@ static uint8_t s_phone_vol_pct = 50;
 static bool s_chrg_state = false;
 static uint8_t s_chrg_debounce_cnt = 0;
 static float s_last_crate = 0.0f;
+static uint32_t s_batt_model_seq = 0;
+static bool s_last_soc_valid = false;
+static int64_t s_last_batt_ts_us = 0;
 
 static uint32_t s_rtw_isr_count = 0;
 static uint32_t s_rtw_wake_count = 0;
@@ -105,8 +108,10 @@ static bool power_is_charging_eval(bool debounce, float *out_crate) {
     int chrg_stat = gpio_get_level(CHRG_STAT_PIN);
     bool usb_present = usb_serial_jtag_is_connected();
     float crate = s_last_crate;
-    if (max17048_read_crate(&crate) == ESP_OK) {
-        s_last_crate = crate;
+    float tmp_c = 0.0f;
+    if (max17048_read_crate(&tmp_c) == ESP_OK) {
+        crate = tmp_c;
+        s_last_crate = tmp_c;
     }
     if (out_crate) *out_crate = crate;
 
@@ -137,16 +142,38 @@ static bool power_is_charging_eval(bool debounce, float *out_crate) {
 
 void power_get_chrg_diag(power_chrg_diag_t *out) {
     if (!out) return;
-    float v = 0.0f, soc = 0.0f, crate = 0.0f;
-    max17048_read(&v, &soc);
-    bool chg = power_is_charging_eval(false, &crate);
+    memset(out, 0, sizeof(*out));
+    max17048_raw_sample_t raw;
+    (void)max17048_read_raw(&raw);
+    max17048_diag_t gd;
+    max17048_get_diag(&gd);
+    int64_t now = esp_timer_get_time();
+
     out->chrg_stat = gpio_get_level(CHRG_STAT_PIN);
     out->chrg_en = gpio_get_level(CHRG_EN_PIN);
     out->usb_present = usb_serial_jtag_is_connected();
-    out->vbat_v = v;
-    out->soc_pct = soc;
-    out->crate_pct_hr = crate;
-    out->is_charging = chg;
+    out->hw_charging = (out->chrg_stat == 0);
+    out->crate_valid = (raw.crate_err == ESP_OK);
+    out->crate_pct_hr = out->crate_valid ? raw.crate_pct_hr : 0.0f;
+    out->est_trend = (!out->crate_valid) ? 0 :
+                     (raw.crate_pct_hr > 1.0f ? 1 : (raw.crate_pct_hr < -1.0f ? -1 : 0));
+    out->vbat_v = raw.valid ? raw.voltage_v : 0.0f;
+    out->soc_pct = raw.valid ? raw.soc_pct : 0.0f;
+    out->is_charging = s_chrg_state; /* read-only cached debounced state */
+    out->vcell_raw = raw.vcell_raw;
+    out->soc_raw = raw.soc_raw;
+    out->crate_raw = raw.crate_raw;
+    out->vcell_err = raw.vcell_err;
+    out->soc_err = raw.soc_err;
+    out->crate_err = raw.crate_err;
+    out->raw_valid = raw.valid;
+    out->filtered_valid = s_last_soc_valid;
+    out->filtered_v = s_last_volt;
+    out->filtered_soc = s_last_soc;
+    out->sample_age_ms = (s_last_batt_ts_us > 0 && now >= s_last_batt_ts_us) ? ((now - s_last_batt_ts_us) / 1000) : -1;
+    out->model_seq = s_batt_model_seq;
+    out->err_count = gd.err_count;
+    out->partial_err_count = gd.partial_err_count;
 }
 
 void power_get_rtw_diag(power_rtw_diag_t *out) {
@@ -784,7 +811,10 @@ static void read_battery_once(bool log_to_ram) {
     if (max17048_read_filtered(&v, &soc)) {
         s_last_volt = v;
         s_last_soc = soc;
-        // 80% / 76% charge cutoff hysteresis on CHRG_EN_PIN (GPIO 42)
+        s_last_soc_valid = true;
+        s_last_batt_ts_us = esp_timer_get_time();
+        s_batt_model_seq++;
+        // 80% / 76% charge cutoff hysteresis on CHRG_EN_PIN (GPIO 42) — valid gauge readings only
         if (dm_get_charge_limit_80_en()) {
             if (!s_chrg_cutoff_active && soc >= 80.0f) {
                 s_chrg_cutoff_active = true;
@@ -818,6 +848,8 @@ static void read_battery_once(bool log_to_ram) {
                          v, (int)(v * 1000.0f), soc, charging ? 1 : 0,
                          s_chrg_cutoff_active ? 1 : 0, (unsigned long)s_cur_steps);
         }
+    } else if (log_to_ram) {
+        diag_ram_log("BATT: INVALID (gauge read failed; keeping last_valid=%d)", s_last_soc_valid ? 1 : 0);
     }
 }
 
@@ -848,7 +880,7 @@ static void pwr_on_enter_off(void) {
     diag_rtc_trace(11);
 
     uint8_t aod_mode = dm_get_aod_mode();
-    if (aod_mode != DM_AOD_OFF && s_last_soc >= 15.0f) {
+    if (aod_mode != DM_AOD_OFF && s_last_soc_valid && s_last_soc >= 15.0f) {
         s_aod_active = true;
         s_temp_aod_active = false;
         s_aod_peeking = false;
@@ -1470,6 +1502,9 @@ static void system_event_task(void *pvParameters) {
                 if (max17048_read_filtered(&v, &soc)) {
                     s_last_volt = v;
                     s_last_soc = soc;
+                    s_last_soc_valid = true;
+                    s_last_batt_ts_us = esp_timer_get_time();
+                    s_batt_model_seq++;
                 }
                 uint8_t mode = dm_get_aod_mode();
                 uint16_t limit_min = 0;
@@ -1477,7 +1512,7 @@ static void system_event_task(void *pvParameters) {
                 else if (mode == DM_AOD_5MIN) limit_min = 5;
                 else if (mode == DM_AOD_15MIN) limit_min = 15;
 
-                if (s_last_soc < 15.0f) {
+                if (!s_last_soc_valid || s_last_soc < 15.0f) {
                     aod_transition_to_panel_off("low_batt");
                 } else if (mode == DM_AOD_OFF || (limit_min > 0 && s_aod_elapsed_min >= limit_min)) {
                     aod_transition_to_panel_off("timeout");

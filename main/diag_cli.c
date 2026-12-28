@@ -273,18 +273,28 @@ static void cmd_wake(void) {
 }
 
 static void cmd_batt(void) {
-    float v_raw = 0.0f, soc_raw = 0.0f;
+    max17048_raw_sample_t raw;
+    bool ok_raw = max17048_read_raw(&raw);
     float v_filt = 0.0f, soc_filt = 0.0f;
-    bool ok_raw = max17048_read(&v_raw, &soc_raw);
     bool ok_filt = max17048_read_filtered(&v_filt, &soc_filt);
+    max17048_diag_t gd;
+    max17048_get_diag(&gd);
     int chrg = gpio_get_level(GPIO_NUM_1);
     int batt_int = gpio_get_level(GPIO_NUM_2);
     int chrg_en = gpio_get_level(GPIO_NUM_42);
     printf("=== BATTERY (MAX17048) ===\n");
-    printf("I2C OK    : raw=%s filt=%s\n", ok_raw ? "YES" : "NO", ok_filt ? "YES" : "NO");
-    printf("Raw       : %.3f V (%d mV) | SOC=%.2f %%\n", v_raw, (int)(v_raw * 1000.0f), soc_raw);
+    printf("Detected  : %d | Ver=0x%04X(%s) | AlertErr=%s | errs=%lu partial=%lu\n",
+           gd.detected ? 1 : 0, gd.ver_raw, esp_err_to_name(gd.ver_err),
+           esp_err_to_name(gd.alert_err), (unsigned long)gd.err_count, (unsigned long)gd.partial_err_count);
+    printf("Raw Words : VCELL=0x%04X(%s) SOC=0x%04X(%s) CRATE=%d(%s)\n",
+           raw.vcell_raw, esp_err_to_name(raw.vcell_err),
+           raw.soc_raw, esp_err_to_name(raw.soc_err),
+           (int)raw.crate_raw, esp_err_to_name(raw.crate_err));
+    printf("I2C OK    : raw=%s filt=%s (min_valid=%d)\n", ok_raw ? "YES" : "NO", ok_filt ? "YES" : "NO", MAX17048_FILTER_MIN_VALID);
+    printf("Raw       : %.3f V (%d mV) | SOC=%.2f %% | CRATE=%.2f %%/hr\n",
+           raw.voltage_v, (int)(raw.voltage_v * 1000.0f), raw.soc_pct, raw.crate_pct_hr);
     printf("Median-5  : %.3f V (%d mV) | SOC=%.2f %%\n", v_filt, (int)(v_filt * 1000.0f), soc_filt);
-    printf("CHRG_STAT (GPIO 1) : %d (%s)\n", chrg, chrg == 0 ? "CHARGING" : "NOT CHARGING");
+    printf("CHRG_STAT (GPIO 1) : %d (%s)\n", chrg, chrg == 0 ? "HW_CHARGING" : "HW_NOT_CHARGING");
     printf("BATT_INT  (GPIO 2) : %d\n", batt_int);
     printf("CHRG_EN   (GPIO 42): %d\n", chrg_en);
     printf("==========================\n");
@@ -292,6 +302,8 @@ static void cmd_batt(void) {
 }
 
 static void cmd_sensor_imu(void) {
+    lsm6dso_diag_t id;
+    lsm6dso_get_diag(&id);
     uint8_t who = 0, c1 = 0, c2 = 0;
     bool info_ok = lsm6dso_get_info(&who, &c1, &c2);
     lsm6dso_data_t d = {0};
@@ -299,6 +311,16 @@ static void cmd_sensor_imu(void) {
     uint16_t steps = 0;
     bool step_ok = lsm6dso_read_steps(&steps);
     printf("=== IMU (LSM6DSO @ 0x%02X) ===\n", lsm6dso_get_address());
+    printf("Status   : %s | probe6A=%s probe6B=%s add=%s who=0x%02X(%s) sup=%d cfg=%s\n",
+           lsm6dso_status_str(id.status),
+           esp_err_to_name(id.probe_6a_err), esp_err_to_name(id.probe_6b_err),
+           esp_err_to_name(id.add_dev_err), id.who_am_i, esp_err_to_name(id.who_am_i_err),
+           id.chip_supported ? 1 : 0, esp_err_to_name(id.cfg_err));
+    printf("Init RB  : c1=0x%02X(%s) c2=0x%02X(%s) | last_off_c2=0x%02X(valid=%d,%s,gyro_off_ok=%d)\n",
+           id.ctrl1_rb, esp_err_to_name(id.ctrl1_err),
+           id.ctrl2_rb, esp_err_to_name(id.ctrl2_err),
+           id.last_off_ctrl2_g, id.last_off_ctrl2_valid ? 1 : 0,
+           esp_err_to_name(id.last_off_ctrl2_err), id.gyro_off_verified ? 1 : 0);
     printf("Detected : %s | InfoOK=%d | WHO_AM_I=0x%02X | CTRL1_XL=0x%02X | CTRL2_G=0x%02X\n",
            lsm6dso_is_detected() ? "YES" : "NO", info_ok ? 1 : 0, who, c1, c2);
     printf("Accel (g): X=%+.3f  Y=%+.3f  Z=%+.3f  (readOK=%d)\n",
@@ -726,9 +748,18 @@ static void process_command(char *line) {
     } else if (strcmp(line, "chg") == 0) {
         power_chrg_diag_t cd = {0};
         power_get_chrg_diag(&cd);
-        printf("[CHG] CHRG_STAT=%d CHRG_EN=%d USB=%d VBAT=%.3fV SOC=%.2f%% CRATE=%.2f%%/hr is_charging=%d\n",
-               cd.chrg_stat, cd.chrg_en, cd.usb_present ? 1 : 0,
-               cd.vbat_v, cd.soc_pct, cd.crate_pct_hr, cd.is_charging ? 1 : 0);
+        printf("[CHG] CHRG_STAT=%d(hw=%s) CHRG_EN=%d USB=%d cached_chrg=%d est_trend=%+d(valid=%d,%.2f%%/hr)\n",
+               cd.chrg_stat, cd.hw_charging ? "CHG" : "OFF", cd.chrg_en, cd.usb_present ? 1 : 0,
+               cd.is_charging ? 1 : 0, (int)cd.est_trend, cd.crate_valid ? 1 : 0, cd.crate_pct_hr);
+        printf("  raw: valid=%d VCELL=0x%04X(%s,%.3fV) SOC=0x%04X(%s,%.2f%%) CRATE=%d(%s)\n",
+               cd.raw_valid ? 1 : 0,
+               cd.vcell_raw, esp_err_to_name(cd.vcell_err), cd.vbat_v,
+               cd.soc_raw, esp_err_to_name(cd.soc_err), cd.soc_pct,
+               (int)cd.crate_raw, esp_err_to_name(cd.crate_err));
+        printf("  filt: valid=%d %.3fV %.2f%% age=%lldms seq=%lu errs=%lu partial=%lu\n",
+               cd.filtered_valid ? 1 : 0, cd.filtered_v, cd.filtered_soc,
+               (long long)cd.sample_age_ms, (unsigned long)cd.model_seq,
+               (unsigned long)cd.err_count, (unsigned long)cd.partial_err_count);
         fflush(stdout);
     } else if (strcmp(line, "i2cscan") == 0) {
         extern i2c_master_bus_handle_t i2c_bus_handle;
@@ -757,16 +788,21 @@ static void process_command(char *line) {
         lsm6dso_rtw_regs_t regs = {0};
         power_get_rtw_diag(&rd);
         bool ok = lsm6dso_get_rtw_regs(&regs);
-        printf("[RTW] en=%d GPIO15=%d isr=%lu wake=%lu rej=%lu last_rej=%s last_az=%.2fg\n",
+        lsm6dso_diag_t id;
+        lsm6dso_get_diag(&id);
+        printf("[RTW] en=%d GPIO15=%d imu=%s(0x%02X) gyro_off_ok=%d(c2=0x%02X,%s) isr=%lu wake=%lu rej=%lu last_rej=%s last_az=%.2fg\n",
                rd.rtw_enabled ? 1 : 0, rd.gpio15_lvl,
+               lsm6dso_status_str(id.status), id.addr,
+               id.gyro_off_verified ? 1 : 0, id.last_off_ctrl2_g, esp_err_to_name(id.last_off_ctrl2_err),
                (unsigned long)rd.isr_count, (unsigned long)rd.wake_count, (unsigned long)rd.reject_count,
                rd.last_reject_reason ? rd.last_reject_reason : "none", rd.last_az_g);
         if (ok) {
-            printf("[RTW REGS] WU_SRC=0x%02X ALL_INT=0x%02X TAP0=0x%02X TAP2=0x%02X THS=0x%02X DUR=0x%02X MD1=0x%02X MD2=0x%02X\n",
-                   regs.wake_up_src, regs.all_int_src, regs.tap_cfg0, regs.tap_cfg2,
+            printf("[RTW REGS] (non-destructive,src=%d) TAP0=0x%02X TAP2=0x%02X THS=0x%02X DUR=0x%02X MD1=0x%02X MD2=0x%02X\n",
+                   regs.has_latched_src ? 1 : 0,
+                   regs.tap_cfg0, regs.tap_cfg2,
                    regs.wake_up_ths, regs.wake_up_dur, regs.md1_cfg, regs.md2_cfg);
         } else {
-            printf("[RTW REGS] I2C read failed\n");
+            printf("[RTW REGS] unavailable/I2C read failed\n");
         }
         fflush(stdout);
     } else if (strcmp(line, "ramlog") == 0) {

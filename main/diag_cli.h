@@ -50,10 +50,27 @@ typedef struct {
     int chrg_stat;
     int chrg_en;
     bool usb_present;
+    bool hw_charging;
+    int8_t est_trend;
+    bool crate_valid;
     float vbat_v;
     float soc_pct;
     float crate_pct_hr;
     bool is_charging;
+    uint16_t vcell_raw;
+    uint16_t soc_raw;
+    int16_t  crate_raw;
+    esp_err_t vcell_err;
+    esp_err_t soc_err;
+    esp_err_t crate_err;
+    bool     raw_valid;
+    bool     filtered_valid;
+    float    filtered_v;
+    float    filtered_soc;
+    int64_t  sample_age_ms;
+    uint32_t model_seq;
+    uint32_t err_count;
+    uint32_t partial_err_count;
 } power_chrg_diag_t;
 
 typedef struct {
