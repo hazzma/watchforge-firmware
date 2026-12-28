@@ -23,6 +23,16 @@ static const char *TAG = "PWR_MGR";
 
 static pwr_mode_t s_current_mode = PWR_MODE_PERFORMANCE;
 static SemaphoreHandle_t s_pwr_mutex = NULL;
+static SemaphoreHandle_t s_transition_gate;
+
+void pwr_transition_begin(void) {
+    ESP_ERROR_CHECK(xSemaphoreTake(s_transition_gate, portMAX_DELAY) == pdTRUE ? ESP_OK : ESP_FAIL);
+}
+
+void pwr_transition_end(void) {
+    ESP_ERROR_CHECK(xSemaphoreGive(s_transition_gate) == pdTRUE ? ESP_OK : ESP_FAIL);
+}
+
 
 static volatile power_state_t s_power_state = PWR_STATE_ACTIVE;
 static pwr_state_callbacks_t s_cbs = {0};
@@ -133,6 +143,8 @@ static void pwr_state_task(void *arg) {
     while (1) {
         if (xQueueReceive(s_pwr_queue, &msg, portMAX_DELAY) != pdTRUE) continue;
 
+        // Serialize wake state publication with pending AOD/touch events.
+        pwr_transition_begin();
         switch (msg.type) {
             case PWR_MSG_ACTIVITY:
                 if (s_power_state == PWR_STATE_DIM) {
@@ -169,7 +181,13 @@ static void pwr_state_task(void *arg) {
                     if (s_cbs.on_nvs_flush_before_off) s_cbs.on_nvs_flush_before_off();
                     pwr_nvs_flush_now();
 
-                    if (s_cbs.on_enter_off) s_cbs.on_enter_off();
+                    if (s_cbs.on_enter_off && !s_cbs.on_enter_off()) {
+                        s_power_state = PWR_STATE_ACTIVE;
+                        if (s_cbs.on_exit_dim) s_cbs.on_exit_dim(s_active_brightness);
+                        arm_inactivity_timer();
+                        diag_ram_log("OFF cancelled: panel not ready");
+                        break;
+                    }
                     s_power_state = PWR_STATE_OFF;
                     release_active_locks();
                     diag_ram_log("PWR -> OFF (%s)", msg.reason);
@@ -183,8 +201,13 @@ static void pwr_state_task(void *arg) {
                 }
                 if (s_power_state == PWR_STATE_OFF) {
                     acquire_active_locks();
+                    if (s_cbs.on_exit_off && !s_cbs.on_exit_off(msg.reason, s_active_brightness)) {
+                        release_active_locks();
+                        diag_ram_log("Wake failed: retained OFF, retry with button");
+                        break;
+                    }
                     s_power_state = PWR_STATE_ACTIVE;
-                    if (s_cbs.on_exit_off) s_cbs.on_exit_off(msg.reason, s_active_brightness);
+                    diag_cli_resume(); // Publish ACTIVE before unblocking the CLI.
                     s_last_wake_latency_us = (uint32_t)(esp_timer_get_time() - msg.ts_us);
                     diag_ram_log("PWR -> ACTIVE (%s) wake_lat=%lu us", msg.reason, (unsigned long)s_last_wake_latency_us);
                     arm_inactivity_timer();
@@ -201,13 +224,16 @@ static void pwr_state_task(void *arg) {
                 pwr_nvs_flush_now();
                 break;
         }
+        pwr_transition_end();
     }
 }
 
 esp_err_t pwr_manager_init(void) {
+    if (!s_transition_gate) s_transition_gate = xSemaphoreCreateMutex();
     if (!s_pwr_mutex) {
         s_pwr_mutex = xSemaphoreCreateMutex();
     }
+    if (!s_transition_gate || !s_pwr_mutex) return ESP_ERR_NO_MEM;
 
 #if CONFIG_PM_ENABLE
     esp_pm_config_t pm_config = {
@@ -221,10 +247,10 @@ esp_err_t pwr_manager_init(void) {
         return err;
     }
 
-    esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "pwr_active_cpu", &s_active_cpu_lock);
-    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "pwr_active_ls", &s_active_ls_lock);
+    ESP_ERROR_CHECK(esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "pwr_active_cpu", &s_active_cpu_lock));
+    ESP_ERROR_CHECK(esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "pwr_active_ls", &s_active_ls_lock));
     for (int i = 0; i < PWR_LOCK_COUNT; i++) {
-        esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, s_temp_lock_names[i], &s_temp_locks[i]);
+        ESP_ERROR_CHECK(esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, s_temp_lock_names[i], &s_temp_locks[i]));
     }
     acquire_active_locks();
     pwr_set_light_sleep_allowed(true); // Light sleep allowed when PWR_STATE_OFF and USB unplugged
@@ -266,7 +292,9 @@ void pwr_state_init(const pwr_state_callbacks_t *cbs) {
         };
         esp_timer_create(&nvs_args, &s_nvs_debounce_timer);
 
-        xTaskCreatePinnedToCore(pwr_state_task, "pwr_state", 4096, NULL, 4, NULL, 0);
+        ESP_ERROR_CHECK(s_pwr_queue && s_inactivity_timer && s_nvs_debounce_timer ? ESP_OK : ESP_ERR_NO_MEM);
+        ESP_ERROR_CHECK(xTaskCreatePinnedToCore(pwr_state_task, "pwr_state", 4096, NULL, 4, NULL, 0)
+                        == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
         arm_inactivity_timer();
     }
 }
@@ -304,45 +332,40 @@ void pwr_state_request_on(const char *reason) {
     xQueueSend(s_pwr_queue, &msg, 0);
 }
 
-void pwr_lock_acquire(pwr_lock_id_t id) {
+// Task callers only. Never touch the reference-counted IDF lock if
+// synchronization failed. Use one mutex for the policy and the held flags.
+static void set_temp_lock(pwr_lock_id_t id, bool hold) {
     if (id < 0 || id >= PWR_LOCK_COUNT || !s_temp_locks[id]) return;
-    bool locked = (s_pwr_mutex && xSemaphoreTake(s_pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE);
-    if (!s_temp_held[id]) {
-        esp_err_t err = esp_pm_lock_acquire(s_temp_locks[id]);
+    if (xSemaphoreTake(s_pwr_mutex, portMAX_DELAY) != pdTRUE) return;
+    if (s_temp_held[id] != hold) {
+        esp_err_t err = hold ? esp_pm_lock_acquire(s_temp_locks[id])
+                             : esp_pm_lock_release(s_temp_locks[id]);
         if (err == ESP_OK) {
-            s_temp_held[id] = true;
-            s_lock_acq_cnt[id]++;
+            s_temp_held[id] = hold;
+            if (hold) s_lock_acq_cnt[id]++;
+            else s_lock_rel_cnt[id]++;
         } else {
             s_lock_err_cnt++;
             s_lock_last_err = err;
         }
     }
-    if (locked) xSemaphoreGive(s_pwr_mutex);
+    if (id == PWR_LOCK_DEV_NO_LS) {
+        portENTER_CRITICAL(&s_lock_mux);
+        s_ls_allowed = !s_temp_held[id];
+        portEXIT_CRITICAL(&s_lock_mux);
+    }
+    xSemaphoreGive(s_pwr_mutex);
 }
 
-void pwr_lock_release(pwr_lock_id_t id) {
-    if (id < 0 || id >= PWR_LOCK_COUNT || !s_temp_locks[id]) return;
-    bool locked = (s_pwr_mutex && xSemaphoreTake(s_pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE);
-    if (s_temp_held[id]) {
-        esp_err_t err = esp_pm_lock_release(s_temp_locks[id]);
-        if (err == ESP_OK) {
-            s_temp_held[id] = false;
-            s_lock_rel_cnt[id]++;
-        } else {
-            s_lock_err_cnt++;
-            s_lock_last_err = err;
-        }
-    }
-    if (locked) xSemaphoreGive(s_pwr_mutex);
-}
+void pwr_lock_acquire(pwr_lock_id_t id) { set_temp_lock(id, true); }
+void pwr_lock_release(pwr_lock_id_t id) { set_temp_lock(id, false); }
 
 bool pwr_lock_is_held(pwr_lock_id_t id) {
-    if (id < 0 || id >= PWR_LOCK_COUNT) return false;
-    bool v = false;
-    bool locked = (s_pwr_mutex && xSemaphoreTake(s_pwr_mutex, pdMS_TO_TICKS(20)) == pdTRUE);
-    v = s_temp_held[id];
-    if (locked) xSemaphoreGive(s_pwr_mutex);
-    return v;
+    if (id < 0 || id >= PWR_LOCK_COUNT || !s_pwr_mutex) return false;
+    if (xSemaphoreTake(s_pwr_mutex, portMAX_DELAY) != pdTRUE) return false;
+    bool held = s_temp_held[id];
+    xSemaphoreGive(s_pwr_mutex);
+    return held;
 }
 
 void pwr_update_usb_lock(bool usb_present, bool usb_forced_off) {
@@ -354,14 +377,8 @@ void pwr_update_usb_lock(bool usb_present, bool usb_forced_off) {
 }
 
 void pwr_set_light_sleep_allowed(bool allowed) {
-    portENTER_CRITICAL(&s_lock_mux);
-    s_ls_allowed = allowed;
-    portEXIT_CRITICAL(&s_lock_mux);
-    if (allowed) {
-        pwr_lock_release(PWR_LOCK_DEV_NO_LS);
-    } else {
-        pwr_lock_acquire(PWR_LOCK_DEV_NO_LS);
-    }
+    set_temp_lock(PWR_LOCK_DEV_NO_LS, !allowed);
+    if (!allowed) diag_cli_resume();
 }
 
 bool pwr_is_light_sleep_allowed(void) {
@@ -429,7 +446,7 @@ void pwr_get_ls_summary(pwr_ls_summary_t *out_frozen, pwr_ls_summary_t *out_live
 void pwr_get_lock_diag(pwr_lock_diag_t *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    bool locked = (s_pwr_mutex && xSemaphoreTake(s_pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE);
+    if (!s_pwr_mutex || xSemaphoreTake(s_pwr_mutex, portMAX_DELAY) != pdTRUE) return;
     for (int i = 0; i < PWR_LOCK_COUNT; i++) {
         if (s_temp_held[i]) out->held_mask |= (1U << i);
         out->acq_count[i] = s_lock_acq_cnt[i];
@@ -437,7 +454,7 @@ void pwr_get_lock_diag(pwr_lock_diag_t *out) {
     }
     out->err_count = s_lock_err_cnt;
     out->last_err = s_lock_last_err;
-    if (locked) xSemaphoreGive(s_pwr_mutex);
+    xSemaphoreGive(s_pwr_mutex);
 }
 
 void pwr_set_screen_timeout_sec(uint16_t sec) {

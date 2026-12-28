@@ -38,6 +38,7 @@ idf_component_register(
         lvgl
         esp_psram
         esp_common
+        esp_app_format
         nvs_flash
         esp_wifi
         esp_event

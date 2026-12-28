@@ -13,6 +13,9 @@
 static int64_t g_now_us = 1000;
 static int g_cs_level = 1;
 static int g_poll_cmds = 0;
+static int cmd_calls, reject_cmd, delayed_cmd;
+static uint8_t last_cmd;
+static uint8_t window[2][4];
 static int g_flush_ready_calls = 0;
 static void (*g_post_cb)(spi_transaction_t *) = NULL;
 static spi_transaction_t *g_queue[8];
@@ -48,8 +51,19 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t dev, spi_transaction_t
 }
 esp_err_t spi_device_queue_trans(spi_device_handle_t dev, spi_transaction_t *trans, TickType_t ticks) {
     (void)dev; (void)ticks;
-    int idx = g_q_calls++;
-    if (idx >= g_q_accept_limit) return ESP_ERR_NO_MEM;
+    if (!trans->user) {
+        assert(g_q_count == 0 && g_cs_level == 0 && ticks > 0);
+        assert(trans->cmd == 0x02);
+        last_cmd = (uint8_t)(trans->addr >> 8);
+        if (last_cmd == 0x2a || last_cmd == 0x2b) {
+            assert(trans->length == 32 && (trans->flags & SPI_TRANS_USE_TXDATA));
+            memcpy(window[last_cmd-0x2a], trans->tx_data, 4);
+        }
+        if (++cmd_calls == reject_cmd) return ESP_ERR_NO_MEM;
+    } else {
+        int idx = g_q_calls++;
+        if (idx >= g_q_accept_limit) return ESP_ERR_NO_MEM;
+    }
     assert(g_q_count < 8);
     g_queue[g_q_tail] = trans;
     g_q_tail = (g_q_tail + 1) & 7;
@@ -58,8 +72,12 @@ esp_err_t spi_device_queue_trans(spi_device_handle_t dev, spi_transaction_t *tra
 }
 esp_err_t spi_device_get_trans_result(spi_device_handle_t dev, spi_transaction_t **out, TickType_t ticks) {
     (void)dev; (void)ticks;
-    if (g_res_permanent_timeout) return ESP_ERR_TIMEOUT;
-    if (g_res_timeout_left > 0) { g_res_timeout_left--; return ESP_ERR_TIMEOUT; }
+    if (g_q_count && !g_queue[g_q_head]->user) {
+        if (delayed_cmd && cmd_calls == delayed_cmd) return ESP_ERR_TIMEOUT;
+    } else {
+        if (g_res_permanent_timeout) return ESP_ERR_TIMEOUT;
+        if (g_res_timeout_left > 0) { g_res_timeout_left--; return ESP_ERR_TIMEOUT; }
+    }
     if (g_q_count == 0) return ESP_ERR_TIMEOUT;
     spi_transaction_t *t = g_queue[g_q_head];
     g_q_head = (g_q_head + 1) & 7;
@@ -79,12 +97,13 @@ static void reset_env(void) {
     g_q_accept_limit = 999;
     g_res_timeout_left = 0;
     g_res_permanent_timeout = 0;
+    delayed_cmd = reject_cmd = 0;
     assert(display_co5300_init() == ESP_OK);
     display_buf_register(0, g_buf0);
     display_buf_register(1, g_buf1);
     display_set_flush_ready_cb(on_flush_ready);
     display_set_lvgl_ownership_enabled(true);
-    g_poll_cmds = 0;
+    g_poll_cmds = cmd_calls = 0;
 }
 
 int main(void) {
@@ -94,6 +113,9 @@ int main(void) {
     reset_env();
     assert(display_draw_bitmap_async_tagged(0, 0, g_buf0, 410, 80, 1, 0, true));
     assert(g_q_count == 3);
+    assert(cmd_calls == 3 && last_cmd == 0x2c && !g_poll_cmds);
+    assert(memcmp(window[0], (uint8_t[]){0,22,1,175}, 4)==0);
+    assert(memcmp(window[1], (uint8_t[]){0,0,0,79}, 4)==0);
     assert(g_flush_ready_calls == 0);
     assert(display_buf_get_state(0) == DISP_BUF_QUEUED);
     assert(display_wait_flush_done());
@@ -195,6 +217,50 @@ int main(void) {
     assert(g_flush_ready_calls == 0);
     display_get_tx_postmortem(&pm);
     assert(pm.last_owner == DISP_OWNER_COMPOSITOR && !pm.lvgl_ack_pending && pm.in_flight_chunks == 0);
+
+    // Command failures never start pixel DMA or permit a second window.
+    for (int fail = 1; fail <= 3; ++fail) {
+        reset_env();
+        reject_cmd = fail;
+        assert(!display_draw_bitmap_async_tagged(0,0,g_buf0,410,80,1,0,true));
+        assert(g_cs_level && !g_q_calls && g_flush_ready_calls == 1 && cmd_calls == fail);
+        assert(display_consume_partial_abort());
+        reset_env();
+        delayed_cmd = fail;
+        assert(!display_draw_bitmap_async_tagged(0,0,g_buf0,410,80,1,0,true));
+        assert(!g_cs_level && !g_q_calls && !g_flush_ready_calls && g_q_count == 1);
+        assert(!display_sleep_enter() && !display_is_sleeping());
+        assert(!display_wake_prepare() && !display_wake_display_on(210));
+        display_get_tx_postmortem(&pm);
+        assert(pm.command_pending && pm.lvgl_ack_pending && cmd_calls == fail);
+        delayed_cmd = 0;
+        assert(display_wait_flush_done() && display_wait_flush_done());
+        assert(g_cs_level && g_flush_ready_calls == 1 && display_consume_partial_abort());
+    }
+    reset_env();
+    delayed_cmd = 2;
+    assert(!display_draw_bitmap_async_tagged(0,0,g_buf0,410,80,WF_NON_LVGL_RID,0,true));
+    assert(!display_draw_bitmap_async_tagged(0,0,g_buf0,410,80,1,0,true));
+    assert(!g_flush_ready_calls && !g_cs_level && cmd_calls == 2);
+    delayed_cmd = 0;
+    assert(display_wait_flush_done() && g_flush_ready_calls == 1);
+    assert(display_consume_partial_abort());
+    reset_env();
+    assert(display_sleep_enter() && display_is_sleeping() && last_cmd == 0x10);
+    reject_cmd = cmd_calls + 1;
+    assert(!display_wake_prepare() && display_is_sleeping() && last_cmd == 0x11);
+    assert(display_wake_prepare() && !display_is_sleeping() && last_cmd == 0x35);
+    assert(display_wake_display_on(24) && last_cmd == 0x51);
+    assert(!g_flush_ready_calls && g_cs_level);
+    reset_env();
+    delayed_cmd = 3;
+    assert(!display_sleep_enter() && !g_cs_level && display_is_sleeping());
+    assert(!display_sleep_enter());
+    assert(!display_wake_prepare() && cmd_calls == 3 && last_cmd == 0x10);
+    delayed_cmd = 0;
+    assert(display_wake_prepare() && display_wake_display_on(24));
+    assert(g_cs_level && !display_is_sleeping());
+    puts("PASS: bounded commands, late results, sleep/wake interlocks and window bytes");
 
     /* 8. Permanent timeout -> 0 early releases, ownership preserved (must run last) */
     reset_env();

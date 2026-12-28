@@ -19,6 +19,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "esp_app_desc.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/usb_serial_jtag.h"
@@ -61,31 +62,38 @@ typedef struct {
 } rtc_trace_buf_t;
 
 RTC_NOINIT_ATTR static rtc_trace_buf_t s_rtc_trace;
+static portMUX_TYPE s_trace_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void diag_rtc_trace(uint8_t stage) {
-    if (s_rtc_trace.magic != RTC_TRACE_MAGIC) {
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    portENTER_CRITICAL(&s_trace_mux);
+    if (s_rtc_trace.magic != RTC_TRACE_MAGIC || s_rtc_trace.count > RTC_TRACE_CAP) {
         s_rtc_trace.magic = RTC_TRACE_MAGIC;
         s_rtc_trace.head = 0;
         s_rtc_trace.count = 0;
     }
     uint32_t idx = s_rtc_trace.head % RTC_TRACE_CAP;
     s_rtc_trace.entries[idx].stage = stage;
-    s_rtc_trace.entries[idx].uptime_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    s_rtc_trace.entries[idx].uptime_ms = now;
     s_rtc_trace.head = (idx + 1) % RTC_TRACE_CAP;
     if (s_rtc_trace.count < RTC_TRACE_CAP) {
         s_rtc_trace.count++;
     }
+    portEXIT_CRITICAL(&s_trace_mux);
 }
 
 void diag_rtc_trace_dump(void) {
+    portENTER_CRITICAL(&s_trace_mux);
+    rtc_trace_buf_t snapshot = s_rtc_trace;
+    portEXIT_CRITICAL(&s_trace_mux);
     printf("=== RTC SLEEP BREADCRUMB TRACE ===\n");
-    if (s_rtc_trace.magic != RTC_TRACE_MAGIC || s_rtc_trace.count == 0) {
+    if (snapshot.magic != RTC_TRACE_MAGIC || snapshot.count == 0 || snapshot.count > RTC_TRACE_CAP) {
         printf("(empty / uninitialized)\n");
     } else {
-        uint32_t cnt = s_rtc_trace.count;
-        uint32_t start = (s_rtc_trace.head + RTC_TRACE_CAP - cnt) % RTC_TRACE_CAP;
+        uint32_t cnt = snapshot.count;
+        uint32_t start = (snapshot.head + RTC_TRACE_CAP - cnt) % RTC_TRACE_CAP;
         for (uint32_t i = 0; i < cnt; i++) {
-            rtc_trace_entry_t *e = &s_rtc_trace.entries[(start + i) % RTC_TRACE_CAP];
+            rtc_trace_entry_t *e = &snapshot.entries[(start + i) % RTC_TRACE_CAP];
             printf("  [%2lu] stage=%u @ %lu ms\n", (unsigned long)i, (unsigned)e->stage, (unsigned long)e->uptime_ms);
         }
     }
@@ -379,6 +387,7 @@ static void cmd_heap(void) {
     fflush(stdout);
 }
 
+#ifdef CONFIG_FREERTOS_USE_TRACE_FACILITY
 static const char *task_state_str(eTaskState st) {
     switch (st) {
         case eRunning:   return "RUN";
@@ -387,6 +396,24 @@ static const char *task_state_str(eTaskState st) {
         case eSuspended: return "SUS";
         case eDeleted:   return "DEL";
         default:         return "?";
+    }
+}
+
+#endif
+
+static const char *reset_name(esp_reset_reason_t reason) {
+    switch (reason) {
+        case ESP_RST_POWERON: return "power_on";
+        case ESP_RST_EXT: return "external";
+        case ESP_RST_SW: return "software";
+        case ESP_RST_PANIC: return "panic";
+        case ESP_RST_INT_WDT: return "interrupt_watchdog";
+        case ESP_RST_TASK_WDT: return "task_watchdog";
+        case ESP_RST_WDT: return "other_watchdog";
+        case ESP_RST_DEEPSLEEP: return "deep_sleep";
+        case ESP_RST_BROWNOUT: return "brownout";
+        case ESP_RST_USB: return "usb";
+        default: return "other";
     }
 }
 
@@ -480,6 +507,15 @@ static void process_command(char *line) {
                s_usb_forced_off ? 1 : 0,
                pwr_state_str(pwr_state_get()));
         cmd_pm();
+    } else if (strcmp(line, "crash") == 0) {
+        const esp_app_desc_t *app = esp_app_get_description();
+        esp_reset_reason_t why = esp_reset_reason();
+        printf("[CRASH] M3.7.4-rc1 app=%s elf=", app->version);
+        for (int i=0; i<8; i++) printf("%02x", (unsigned)app->app_elf_sha256[i]);
+        printf(" reset=%s(%d) power=%s\n", reset_name(why), (int)why, pwr_state_str(pwr_state_get()));
+        ui_print_crash_status();
+        diag_rtc_trace_dump();
+        fflush(stdout);
     } else if (strcmp(line, "rtctrace") == 0) {
         diag_rtc_trace_dump();
     } else if (strcmp(line, "sensor") == 0 || strcmp(line, "imu") == 0) {
@@ -768,7 +804,8 @@ static void process_command(char *line) {
                gpio_get_level(GPIO_NUM_48), gpio_get_level(GPIO_NUM_47));
         if (i2c_bus_handle) {
             bool locked = (!i2c_bus_mutex || xSemaphoreTake(i2c_bus_mutex, pdMS_TO_TICKS(100)) == pdTRUE);
-            for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+            if (!locked) printf(" bus busy");
+            for (uint8_t addr = 0x08; locked && addr <= 0x77; addr++) {
                 if (i2c_master_probe(i2c_bus_handle, addr, 20) == ESP_OK) {
                     printf(" 0x%02X", addr);
                 }
@@ -866,7 +903,7 @@ static void diag_cli_task(void *arg) {
     (void)arg;
     char buf[CLI_LINE_MAX];
     size_t pos = 0;
-    printf("[CLI] Diagnostic CLI ready (pm, wake, batt, heap, tasks, usb on|off, ramlog)\n");
+    printf("[CLI] Diagnostic CLI ready (crash, pm, wake, batt, heap, tasks, usb on|off, ramlog)\n");
     fflush(stdout);
 
     while (1) {
@@ -875,6 +912,9 @@ static void diag_cli_task(void *arg) {
             continue;
         }
         int c;
+        // The USB VFS can report an empty read. Do not leave stdio at EOF
+        // across polls or after a host disconnect/reconnect.
+        clearerr(stdin);
         while ((c = fgetc(stdin)) != EOF) {
             int64_t rx_now = esp_timer_get_time();
             portENTER_CRITICAL(&s_cli_rx_mux);
@@ -897,6 +937,9 @@ static void diag_cli_task(void *arg) {
         pwr_update_usb_lock(hold, s_usb_forced_off);
         if (!hold && pwr_state_get() == PWR_STATE_OFF && pwr_is_light_sleep_allowed()) {
             diag_cli_suspend();
+            // A wake may have completed just before the paused flag was set.
+            if (pwr_state_get() != PWR_STATE_OFF || !pwr_is_light_sleep_allowed())
+                diag_cli_resume();
             continue;
         }
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -918,5 +961,7 @@ void diag_cli_init(void) {
     if (!s_cli_wake_sem) {
         s_cli_wake_sem = xSemaphoreCreateBinary();
     }
-    xTaskCreatePinnedToCore(diag_cli_task, "diag_cli", 6144, NULL, 1, &s_cli_task_handle, 0);
+    ESP_ERROR_CHECK(s_cli_wake_sem &&
+                    xTaskCreatePinnedToCore(diag_cli_task, "diag_cli", 6144, NULL, 1,
+                                            &s_cli_task_handle, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }

@@ -940,7 +940,7 @@ static void pwr_on_exit_dim(uint8_t active_b) {
     display_set_brightness_immediate(active_b);
 }
 
-static void pwr_on_enter_off(void) {
+static bool pwr_on_enter_off(void) {
     s_last_off_ms = esp_timer_get_time() / 1000;
     s_last_tap_wake_ms = 0;
     s_last_tap_rel_ms = 0;
@@ -954,7 +954,6 @@ static void pwr_on_enter_off(void) {
     if (s_rtw_poll_timer) esp_timer_stop(s_rtw_poll_timer);
     diag_rtc_trace(10);
     if (s_ui_sec_timer) esp_timer_stop(s_ui_sec_timer);
-    ui_suspend_for_sleep();
     diag_rtc_trace(11);
 
     uint8_t aod_mode = dm_get_aod_mode();
@@ -974,7 +973,7 @@ static void pwr_on_enter_off(void) {
         uint8_t h = 0, m = 0, soc = 0;
         aod_get_clock_snapshot(&h, &m, &soc);
         uint8_t aod_hw = aod_pct_to_hw(dm_get_aod_brightness_pct());
-        ui_aod_enter_and_render(h, m, s_date_buf, soc, aod_hw);
+        if (!ui_aod_enter_and_render(h, m, s_date_buf, soc, aod_hw)) goto cancel_off;
         diag_rtc_trace(12);
         touch_cst9217_sleep_ex(true);
         diag_rtc_trace(13);
@@ -987,7 +986,7 @@ static void pwr_on_enter_off(void) {
         s_aod_active = false;
         s_temp_aod_active = false;
         s_aod_peeking = false;
-        display_sleep_enter();
+        if (!ui_panel_sleep()) goto cancel_off;
         diag_rtc_trace(12);
         touch_cst9217_sleep_ex(dm_get_double_tap_wake_en());
         diag_rtc_trace(13);
@@ -1021,9 +1020,22 @@ static void pwr_on_enter_off(void) {
     }
     pwr_ls_begin_off();
     diag_rtc_trace(15);
+    return true;
+
+cancel_off:
+    s_aod_active = false;
+    // Don't release active locks or arm wake sources on a failed handoff.
+    disarm_button_light_sleep_wakeup();
+    (void)ui_panel_wake(pwr_get_active_brightness(), false);
+    if (s_ui_sec_timer) esp_timer_start_periodic(s_ui_sec_timer, 1000000ULL);
+    return false;
 }
 
 static void aod_transition_to_panel_off(const char *why) {
+    if (!ui_panel_sleep()) {
+        pwr_state_request_on("aod_fault");
+        return;
+    }
     if (s_aod_min_timer) esp_timer_stop(s_aod_min_timer);
     if (s_single_tap_timer) esp_timer_stop(s_single_tap_timer);
     if (s_aod_peek_timer) esp_timer_stop(s_aod_peek_timer);
@@ -1034,14 +1046,20 @@ static void aod_transition_to_panel_off(const char *why) {
     s_aod_raise_temp = false;
     s_aod_boost_by_rtw = false;
     s_rtw_wrist_down_cnt = 0;
-    ui_aod_exit();
-    display_sleep_enter();
     touch_cst9217_sleep_ex(dm_get_double_tap_wake_en());
     arm_button_light_sleep_wakeup();
     diag_ram_log("AOD -> OFF (%s)", why ? why : "?");
 }
 
-static void pwr_on_exit_off(const char *reason, uint8_t target_b) {
+// Only the display worker may pulse the shared reset at run time.
+void main_panel_reset(bool vibrate) {
+    if (vibrate) gpio_set_level(VIBRATOR_PIN, 1);
+    touch_cst9217_wake_rst_begin();
+    if (vibrate) gpio_set_level(VIBRATOR_PIN, 0);
+    touch_cst9217_wake_rst_finish();
+}
+
+static bool pwr_on_exit_off(const char *reason, uint8_t target_b) {
     pwr_ls_freeze_off();
     s_last_wake_ms = esp_timer_get_time() / 1000;
     diag_rtc_trace(20);
@@ -1063,39 +1081,18 @@ static void pwr_on_exit_off(const char *reason, uint8_t target_b) {
                  gpio_get_level(BTN_5_PIN), gpio_get_level(BTN_7_PIN), gpio_get_level(BTN_16_PIN),
                  was_aod ? 1 : 0);
     disarm_button_light_sleep_wakeup();
-    diag_cli_resume();
     diag_rtc_trace(21);
-
-    if (was_aod) {
-        ui_aod_exit();
-        diag_rtc_trace(22);
-        ui_resume_and_render_first_frame();
-        diag_rtc_trace(23);
-        display_wake_display_on(target_b);
-    } else {
-        // Tactile wake feedback (useful even when LCD is damaged)
-        gpio_set_level(VIBRATOR_PIN, 1);
-        touch_cst9217_wake_rst_begin();   // pulses GPIO 3 LOW 30ms -> HIGH + waits 150ms
-        gpio_set_level(VIBRATOR_PIN, 0);
-        touch_cst9217_wake_rst_finish();  // releases GPIO 4 pullup + waits 20ms + CST9217 0xD101
-        diag_rtc_trace(22);
-
-        display_wake_prepare();           // CO5300 0x11 Sleep Out (120ms) + QSPI 0xC4 + TE 0x35
-        ui_resume_and_render_first_frame(); // Renders Frame 1 + waits for QSPI DMA idle
-        diag_rtc_trace(23);
-
-        display_wake_display_on(target_b); // Sends 0x29 + 0x51 while SPI2 is 100% idle
+    if (!ui_panel_wake(target_b, !was_aod) && !ui_panel_wake(target_b, true)) {
+        diag_rtc_trace(26);
+        arm_button_light_sleep_wakeup();
+        pwr_ls_begin_off();
+        return false;
     }
-    bool te_ok = display_wait_te(40);  // Hardware proof CO5300 is awake & generating 60Hz VSYNC!
-    ui_unpark_lvgl_task();             // Now safe to let Core 1 lvgl_task run at 60 FPS
+    diag_rtc_trace(23);
     touch_cst9217_resume_task();
     ble_manager_set_screen_state(true);
     diag_rtc_trace(24);
-    diag_ram_log("DISP_WAKE b=%u te=%d", (unsigned)target_b, te_ok ? 1 : 0);
-    if (usb_serial_jtag_is_connected()) {
-        printf("[DISP] Wake ON b=%u TE_60Hz=%d\n", (unsigned)target_b, te_ok ? 1 : 0);
-    }
-
+    diag_ram_log("DISP_WAKE b=%u", (unsigned)target_b);
     refresh_rtc_clock_to_ui();
     read_battery_once(false);
     if (s_ui_sec_timer) {
@@ -1103,11 +1100,8 @@ static void pwr_on_exit_off(const char *reason, uint8_t target_b) {
     }
     diag_ram_log("WAKE reason=%s causes=0x%08lX", reason ? reason : "?", (unsigned long)causes);
     s_last_wake_ms = esp_timer_get_time() / 1000;
-    if (usb_serial_jtag_is_connected()) {
-        printf("[WAKE] reason=%s causes=0x%08lX\n", reason ? reason : "?", (unsigned long)causes);
-        fflush(stdout);
-    }
     diag_rtc_trace(25);
+    return true;
 }
 
 // --- Idle Peripherals Shutdown (v2 butir 1.8) ---
@@ -1147,6 +1141,9 @@ static void system_event_task(void *pvParameters) {
     while (1) {
         uint32_t bits = 0;
         xTaskNotifyWait(0, 0xFFFFFFFF, &bits, portMAX_DELAY);
+        // Requests to the power task are queued, never awaited under this gate.
+        // The display task does not take it.
+        pwr_transition_begin();
 
         if (bits & NOTIFY_BTN_ISR) {
             uint32_t mask = s_isr_btn_mask;
@@ -1242,7 +1239,7 @@ static void system_event_task(void *pvParameters) {
                 gpio_intr_enable(BTN_5_PIN);
                 gpio_intr_enable(BTN_7_PIN);
                 gpio_intr_enable(BTN_16_PIN);
-            } else {
+            } else if (!off_requested && b5 && b7 && b16) {
                 arm_button_light_sleep_wakeup();
             }
         }
@@ -1257,11 +1254,6 @@ static void system_event_task(void *pvParameters) {
         if (bits & NOTIFY_BTN_REBOOT_COMBO) {
             if (gpio_get_level(BTN_5_PIN) == 0 && gpio_get_level(BTN_16_PIN) == 0) {
                 diag_rtc_trace(250);
-                if (usb_serial_jtag_is_connected()) {
-                    printf("[WDT] BTN_5+BTN_16 3s emergency reboot!\n");
-                    fflush(stdout);
-                }
-                vTaskDelay(pdMS_TO_TICKS(50));
                 esp_restart();
             }
         }
@@ -1325,7 +1317,7 @@ static void system_event_task(void *pvParameters) {
                 int64_t since_off = (esp_timer_get_time() / 1000) - s_last_off_ms;
                 if (since_off > 1200) {
                     vTaskDelay(pdMS_TO_TICKS(90));
-                    lsm6dso_data_t d;
+                    lsm6dso_data_t d = {0};
                     bool read_ok = lsm6dso_read(&d);
                     s_rtw_last_az_g = read_ok ? d.accel_z_g : 0.0f;
                     // Chip faces the wrist (flipped 180 deg): screen facing user -> accel_z_g is negative
@@ -1431,7 +1423,8 @@ static void system_event_task(void *pvParameters) {
                     s_aod_peeking = true;
                     uint8_t h = 0, m = 0, s_pct = 0;
                     aod_get_clock_snapshot(&h, &m, &s_pct);
-                    ui_aod_render_tick(h, m, s_date_buf, s_pct, false, pwr_get_active_brightness());
+                    if (!ui_aod_render_tick(h, m, s_date_buf, s_pct, false, pwr_get_active_brightness()))
+                        pwr_state_request_on("aod_fault");
                     if (s_aod_peek_timer) {
                         esp_timer_stop(s_aod_peek_timer);
                         esp_timer_start_once(s_aod_peek_timer, 6000000ULL);
@@ -1445,9 +1438,11 @@ static void system_event_task(void *pvParameters) {
                     uint8_t h = 0, m = 0, s_pct = 0;
                     aod_get_clock_snapshot(&h, &m, &s_pct);
                     uint8_t peek_hw = pwr_get_active_brightness();
-                    display_wake_prepare();
-                    ui_aod_enter_and_render(h, m, s_date_buf, s_pct, peek_hw);
-                    display_wake_display_on(peek_hw);
+                    if (!ui_aod_enter_and_render(h, m, s_date_buf, s_pct, peek_hw)) {
+                        s_aod_active = s_temp_aod_active = false;
+                        pwr_state_request_on("aod_fault");
+                        goto finish_power_events;
+                    }
                     arm_button_light_sleep_wakeup();
                     if (s_temp_aod_timer) {
                         esp_timer_stop(s_temp_aod_timer);
@@ -1465,7 +1460,8 @@ static void system_event_task(void *pvParameters) {
                 uint8_t h = 0, m = 0, s_pct = 0;
                 aod_get_clock_snapshot(&h, &m, &s_pct);
                 uint8_t aod_hw = aod_pct_to_hw(dm_get_aod_brightness_pct());
-                ui_aod_render_tick(h, m, s_date_buf, s_pct, false, aod_hw);
+                if (!ui_aod_render_tick(h, m, s_date_buf, s_pct, false, aod_hw))
+                    pwr_state_request_on("aod_fault");
                 diag_ram_log("AOD PEEK END -> DIM (%u%%)", (unsigned)dm_get_aod_brightness_pct());
             }
         }
@@ -1528,7 +1524,8 @@ static void system_event_task(void *pvParameters) {
                                     uint8_t h = 0, m = 0, s_pct = 0;
                                     aod_get_clock_snapshot(&h, &m, &s_pct);
                                     uint8_t aod_hw = aod_pct_to_hw(dm_get_aod_brightness_pct());
-                                    ui_aod_render_tick(h, m, s_date_buf, s_pct, false, aod_hw);
+                                    if (!ui_aod_render_tick(h, m, s_date_buf, s_pct, false, aod_hw))
+                                        pwr_state_request_on("aod_fault");
                                     diag_ram_log("RTW WRIST_DOWN -> AOD_DIM");
                                 }
                             }
@@ -1577,13 +1574,11 @@ static void system_event_task(void *pvParameters) {
                                     uint8_t h = 0, m = 0, s_pct = 0;
                                     aod_get_clock_snapshot(&h, &m, &s_pct);
                                     uint8_t peek_hw = pwr_get_active_brightness();
-                                    if (!dm_get_double_tap_wake_en()) {
-                                        touch_cst9217_wake_rst_begin();
-                                        touch_cst9217_wake_rst_finish();
+                                    if (!ui_aod_enter_and_render(h, m, s_date_buf, s_pct, peek_hw)) {
+                                        s_aod_active = s_temp_aod_active = false;
+                                        pwr_state_request_on("aod_fault");
+                                        goto finish_power_events;
                                     }
-                                    display_wake_prepare();
-                                    ui_aod_enter_and_render(h, m, s_date_buf, s_pct, peek_hw);
-                                    display_wake_display_on(peek_hw);
                                     arm_button_light_sleep_wakeup();
                                     if (s_temp_aod_timer) {
                                         esp_timer_stop(s_temp_aod_timer);
@@ -1596,7 +1591,8 @@ static void system_event_task(void *pvParameters) {
                                     s_aod_boost_by_rtw = true;
                                     uint8_t h = 0, m = 0, s_pct = 0;
                                     aod_get_clock_snapshot(&h, &m, &s_pct);
-                                    ui_aod_render_tick(h, m, s_date_buf, s_pct, false, pwr_get_active_brightness());
+                                    if (!ui_aod_render_tick(h, m, s_date_buf, s_pct, false, pwr_get_active_brightness()))
+                                        pwr_state_request_on("aod_fault");
                                     if (s_aod_peek_timer) {
                                         esp_timer_stop(s_aod_peek_timer);
                                         esp_timer_start_once(s_aod_peek_timer, RTW_AOD_BOOST_MS);
@@ -1653,7 +1649,8 @@ static void system_event_task(void *pvParameters) {
                     } else {
                         uint8_t h = 0, m = 0, s_pct = 0;
                         aod_get_clock_snapshot(&h, &m, &s_pct);
-                        ui_aod_render_tick(h, m, s_date_buf, s_pct, true, aod_current_hw_bright());
+                        if (!ui_aod_render_tick(h, m, s_date_buf, s_pct, true, aod_current_hw_bright()))
+                            pwr_state_request_on("aod_fault");
                         aod_arm_next_minute_timer();
                     }
                 }
@@ -1664,7 +1661,8 @@ static void system_event_task(void *pvParameters) {
             if (pwr_state_get() == PWR_STATE_OFF && s_aod_active) {
                 uint8_t h = 0, m = 0, s_pct = 0;
                 aod_get_clock_snapshot(&h, &m, &s_pct);
-                ui_aod_render_tick(h, m, s_date_buf, s_pct, true, aod_current_hw_bright());
+                if (!ui_aod_render_tick(h, m, s_date_buf, s_pct, true, aod_current_hw_bright()))
+                    pwr_state_request_on("aod_fault");
             }
         }
 
@@ -1682,6 +1680,9 @@ static void system_event_task(void *pvParameters) {
                 ui_request_call_popup("", "", false);
             }
         }
+
+finish_power_events:
+        pwr_transition_end();
 
         if (bits & NOTIFY_UI_SEC) {
             if (pwr_state_get() != PWR_STATE_OFF) {
@@ -1754,8 +1755,10 @@ void app_main(void) {
         }
     }
 
-    // 1. USB Serial/JTAG VFS
-    usb_serial_jtag_vfs_register();
+    // IDF registers /dev/usbserjtag during startup for the primary USB console.
+#if !CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    ESP_ERROR_CHECK(usb_serial_jtag_vfs_register());
+#endif
     usb_serial_jtag_vfs_use_nonblocking();
     freopen("/dev/usbserjtag", "w", stdout);
     freopen("/dev/usbserjtag", "w", stderr);
@@ -1776,13 +1779,13 @@ void app_main(void) {
     dm_init();
 
     // 3. Power Manager (80-240 MHz DFS + light_sleep_enable=true)
-    pwr_manager_init();
+    ESP_ERROR_CHECK(pwr_manager_init());
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
     esp_pm_sleep_cbs_register_config_t ls_cbs = {
         .exit_cb = pm_light_sleep_exit_cb,
         .exit_cb_prior = 0,
     };
-    esp_pm_light_sleep_register_cbs(&ls_cbs);
+    ESP_ERROR_CHECK(esp_pm_light_sleep_register_cbs(&ls_cbs));
 #endif
     pwr_set_screen_timeout_sec(dm_get_screen_timeout());
     pwr_set_active_brightness((uint8_t)((dm_get_brightness_pct() * 255) / 100));
@@ -1906,7 +1909,8 @@ void app_main(void) {
     const esp_timer_create_args_t rtw_args = { .callback = rtw_poll_cb, .name = "rtw_poll" };
     esp_timer_create(&rtw_args, &s_rtw_poll_timer);
 
-    xTaskCreatePinnedToCore(system_event_task, "sys_evt_btn", 4096, NULL, 3, &s_evt_task_handle, 0);
+    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(system_event_task, "sys_evt_btn", 4096, NULL, 3,
+                                            &s_evt_task_handle, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
     // Configure Interrupts for Buttons, CHRG_STAT, BATT_INT
     esp_err_t isr_err = gpio_install_isr_service(0);

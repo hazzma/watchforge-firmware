@@ -35,8 +35,8 @@ typedef enum {
 typedef struct {
     void (*on_enter_dim)(uint8_t dim_brightness);
     void (*on_exit_dim)(uint8_t active_brightness);
-    void (*on_enter_off)(void);
-    void (*on_exit_off)(const char *reason, uint8_t target_brightness);
+    bool (*on_enter_off)(void);
+    bool (*on_exit_off)(const char *reason, uint8_t target_brightness);
     void (*on_nvs_flush_before_off)(void);
 } pwr_state_callbacks_t;
 
@@ -48,6 +48,10 @@ const char* pwr_manager_get_mode_str(void);
 
 // Single-owner power_state machine (Fase 1.2 & 1.9)
 void pwr_state_init(const pwr_state_callbacks_t *cbs);
+// Only the system event task and the power task take this gate. Never
+// acquire it from LVGL, a timer callback, an ISR, or with lvgl_mutex held.
+void pwr_transition_begin(void);
+void pwr_transition_end(void);
 power_state_t pwr_state_get(void);
 const char *pwr_state_str(power_state_t st);
 void pwr_state_notify_activity(void);

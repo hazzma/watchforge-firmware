@@ -35,9 +35,13 @@ static SemaphoreHandle_t s_dma_flush_sem = NULL;
 static volatile bool s_dma_flush_in_progress = false;
 static volatile uint32_t s_last_dma_start_us = 0;
 static volatile uint32_t s_last_dma_duration_us = 0;
-static volatile int s_pending_brightness = -1;
+static int s_pending_brightness = -1;
 static uint8_t s_saved_brightness = 0xD2; // Default ~82%
 static volatile bool s_display_sleeping = false;
+// Commands share the pixel queue, but never overlap a pixel transaction.
+// The descriptor and its inline payload must survive a late completion.
+static spi_transaction_ext_t s_command;
+static volatile bool s_command_pending;
 static volatile int s_in_flight_chunks = 0;
 static display_tx_result_cb_t s_tx_result_cb = NULL;
 static display_flush_ready_cb_t s_flush_ready_cb = NULL;
@@ -207,6 +211,7 @@ void display_get_tx_postmortem(display_tx_postmortem_t *out) {
     out->queued_chunks = s_queued_chunks_total;
     out->returned_chunks = s_returned_chunks_total;
     out->in_flight_chunks = s_in_flight_chunks;
+    out->command_pending = s_command_pending;
     out->lvgl_ack_pending = s_lvgl_ack_pending;
     out->tx_faulted = s_tx_faulted;
     out->partial_abort_pending = s_partial_abort_pending;
@@ -223,7 +228,7 @@ void display_get_tx_postmortem(display_tx_postmortem_t *out) {
 /* Single exactly-once LVGL completion path.
  * Clears s_lvgl_ack_pending BEFORE invoking callback to prevent re-entrant double ack. */
 static void complete_lvgl_ack_if_idle(void) {
-    if (s_lvgl_ack_pending && s_in_flight_chunks == 0) {
+    if (s_lvgl_ack_pending && !s_command_pending && s_in_flight_chunks == 0) {
         s_lvgl_ack_pending = false;
         if (s_lvgl_ownership_en && s_flush_ready_cb) {
             s_ack_callbacks_total++;
@@ -304,7 +309,34 @@ bool IRAM_ATTR display_sync_slice_te(int16_t y1, int16_t y2) {
     return true;
 }
 
+static void record_spi_error(esp_err_t err) {
+    s_last_spi_ret = s_last_fault_err = (int32_t)err;
+    s_last_fault_us = (uint32_t)esp_timer_get_time();
+    s_tx_fault_count++;
+}
+
+// CS and the descriptor stay owned until this exact command returns.
+static bool reap_command(uint32_t timeout_ms) {
+    spi_transaction_t *done = NULL;
+    esp_err_t err = spi_device_get_trans_result(spi_dev, &done, pdMS_TO_TICKS(timeout_ms));
+    if (err == ESP_OK && done != &s_command.base) err = ESP_ERR_INVALID_RESPONSE;
+    if (err != ESP_OK) {
+        if (timeout_ms || err != ESP_ERR_TIMEOUT) {
+            record_spi_error(err);
+            s_tx_faulted = true;
+        }
+        return false;
+    }
+    CS_HIGH();
+    s_command_pending = false;
+    s_tx_faulted = false;
+    s_spi_stage = 0;
+    s_last_progress_us = (uint32_t)esp_timer_get_time();
+    return true;
+}
+
 bool display_reap_done(uint32_t timeout_ms) {
+    if (s_command_pending && !reap_command(timeout_ms)) return false;
     if (!spi_dev || s_in_flight_chunks <= 0) {
         if (s_in_flight_chunks <= 0) {
             s_in_flight_chunks = 0;
@@ -391,139 +423,124 @@ bool display_wait_te(uint32_t timeout_ms) {
 }
 
 
-static void write_cmd(uint8_t cmd) {
+// Avoid switching an interrupt-driven SPI device to polling mode between
+// bands. ESP-IDF 6.0.1 polling_transmit takes the bus with portMAX_DELAY.
+static bool send_command(uint8_t cmd, uint32_t data, unsigned bytes) {
+    if (!spi_dev || s_command_pending || s_in_flight_chunks || s_tx_faulted) return false;
     s_last_cmd_opcode = cmd;
-    s_spi_stage = 2;
+    s_last_chunk_idx = 0xff;
+    s_spi_stage = bytes == 0 ? 2 : (bytes == 1 ? 3 : 4);
+    memset(&s_command, 0, sizeof(s_command));
+    spi_transaction_t *t = &s_command.base;
+    t->cmd = 0x02;
+    t->addr = (uint32_t)cmd << 8;
+    if (bytes) {
+        t->flags = SPI_TRANS_USE_TXDATA;
+        t->length = bytes * 8;
+        for (unsigned i = 0; i < bytes; ++i)
+            t->tx_data[i] = (uint8_t)(data >> (8 * (bytes - 1 - i)));
+    }
     CS_LOW();
-    spi_transaction_ext_t t = {0};
-    t.base.flags = 0; // 1-1-1 Single SPI
-    t.base.cmd = 0x02;
-    t.base.addr = ((uint32_t)cmd) << 8;
-    t.base.length = 0;
-    s_last_spi_ret = (int32_t)spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
-    CS_HIGH();
-    s_spi_stage = 0;
+    esp_err_t err = spi_device_queue_trans(spi_dev, t, pdMS_TO_TICKS(20));
+    s_last_spi_ret = (int32_t)err;
+    if (err != ESP_OK) {
+        CS_HIGH();
+        record_spi_error(err);
+        s_spi_stage = 0;
+        return false;
+    }
+    s_command_pending = true;
+    return reap_command(20);
 }
 
-static void write_cmd_data8(uint8_t cmd, uint8_t data) {
-    s_last_cmd_opcode = cmd;
-    s_spi_stage = 3;
-    CS_LOW();
-    spi_transaction_ext_t t = {0};
-    t.base.flags = SPI_TRANS_USE_TXDATA;
-    t.base.cmd = 0x02;
-    t.base.addr = ((uint32_t)cmd) << 8;
-    t.base.tx_data[0] = data;
-    t.base.length = 8;
-    s_last_spi_ret = (int32_t)spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
-    CS_HIGH();
-    s_spi_stage = 0;
-}
-
-static void write_cmd_data16_data16(uint8_t cmd, uint16_t d1, uint16_t d2) {
-    s_last_cmd_opcode = cmd;
-    s_spi_stage = 4;
-    CS_LOW();
-    spi_transaction_ext_t t = {0};
-    t.base.flags = SPI_TRANS_USE_TXDATA;
-    t.base.cmd = 0x02;
-    t.base.addr = ((uint32_t)cmd) << 8;
-    t.base.tx_data[0] = (uint8_t)(d1 >> 8);
-    t.base.tx_data[1] = (uint8_t)(d1 & 0xFF);
-    t.base.tx_data[2] = (uint8_t)(d2 >> 8);
-    t.base.tx_data[3] = (uint8_t)(d2 & 0xFF);
-    t.base.length = 32;
-    s_last_spi_ret = (int32_t)spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
-    CS_HIGH();
-    s_spi_stage = 0;
+static bool write_cmd(uint8_t cmd) { return send_command(cmd, 0, 0); }
+static bool write_cmd_data8(uint8_t cmd, uint8_t data) { return send_command(cmd, data, 1); }
+static bool write_cmd_data16_data16(uint8_t cmd, uint16_t d1, uint16_t d2) {
+    return send_command(cmd, ((uint32_t)d1 << 16) | d2, 4);
 }
 
 void display_set_brightness(uint8_t level) {
     // Non-blocking stage: updates pending brightness without touching SPI bus in user thread!
-    s_pending_brightness = level;
+    __atomic_store_n(&s_pending_brightness, (int)level, __ATOMIC_RELEASE);
 }
 
 void display_apply_pending_brightness(void) {
-    if (s_pending_brightness >= 0 && spi_dev && !s_display_sleeping) {
+    if (__atomic_load_n(&s_pending_brightness, __ATOMIC_ACQUIRE) >= 0 &&
+        spi_dev && !s_display_sleeping) {
         if (!display_wait_flush_done()) return;
-        uint8_t b = (uint8_t)s_pending_brightness;
+        int pending = __atomic_exchange_n(&s_pending_brightness, -1, __ATOMIC_ACQ_REL);
+        if (pending < 0) return;
+        uint8_t b = (uint8_t)pending;
+        if (!write_cmd_data8(0x51, b)) {
+            // Do not overwrite a more recent slider value on a retry.
+            int empty = -1;
+            __atomic_compare_exchange_n(&s_pending_brightness, &empty, pending, false,
+                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+            return;
+        }
         s_saved_brightness = b;
-        s_pending_brightness = -1;
-        write_cmd_data8(0x51, b);
         ESP_LOGD(TAG, "Hardware AMOLED brightness applied safely: 0x%02X (%d)", b, b);
     }
 }
 
-void display_sleep_enter(void) {
-    if (!spi_dev || s_display_sleeping) return;
-    s_display_sleeping = true;
-    if (!display_wait_flush_done()) {
-        ESP_LOGW(TAG, "display_sleep_enter: drain failed (in_flight=%d), skipping panel sleep cmds", s_in_flight_chunks);
-        gpio_intr_disable(LCD_TE_PIN);
-        return;
-    }
-    gpio_set_level(LCD_CS_PIN, 1);
-    write_cmd_data8(0x51, 0x00); // Brightness 0 first
-    write_cmd(0x28);             // Display OFF
+bool display_sleep_enter(void) {
+    if (!spi_dev || !display_wait_flush_done()) return false;
+    if (s_display_sleeping) return true;
+    if (!write_cmd_data8(0x51, 0x00) || !write_cmd(0x28)) return false;
     vTaskDelay(pdMS_TO_TICKS(20));
-    write_cmd(0x10);             // Sleep IN
+    if (!write_cmd(0x10)) {
+        // A queued sleep command may still reach the controller. A later
+        // recovery must drain it and repeat the full wake sequence.
+        if (s_command_pending) {
+            s_display_sleeping = true;
+            vTaskDelay(pdMS_TO_TICKS(120));
+        }
+        return false;
+    }
     vTaskDelay(pdMS_TO_TICKS(120));
-    gpio_intr_disable(LCD_TE_PIN); // Stop TE interrupts during sleep
+    gpio_intr_disable(LCD_TE_PIN);
+    s_display_sleeping = true;
+    return true;
 }
 
-void display_wake_prepare(void) {
-    if (!spi_dev) return;
+bool display_wake_prepare(void) {
+    if (!spi_dev || !display_wait_flush_done()) return false;
     gpio_hold_dis(LCD_EN_PIN);
     gpio_set_level(LCD_EN_PIN, 1);
     gpio_hold_en(LCD_EN_PIN);
-    if (!display_wait_flush_done()) {
-        ESP_LOGW(TAG, "display_wake_prepare: drain failed (in_flight=%d), aborting wake cmds", s_in_flight_chunks);
-        return;
-    }
-    CS_HIGH();
-    write_cmd(0x11); // Sleep OUT (CO5300 datasheet: 120ms)
+    if (!write_cmd(0x11)) return false;
     vTaskDelay(pdMS_TO_TICKS(120));
-    write_cmd_data8(0xFE, 0x00);
-    write_cmd_data8(0xC4, 0x80); // Quad SPI mode
-    write_cmd_data8(0x3A, 0x55); // 16-bit RGB565
-    write_cmd_data8(0x53, 0x20); // CTRL Display1
-    write_cmd_data8(0x63, 0xFF); // HBM Max
-    write_cmd_data8(0x51, 0x00); // Keep brightness 0 until Frame 1 is rendered
-    write_cmd_data8(0x58, 0x00); // Contrast Off
-    write_cmd_data8(0x35, 0x00); // TE Mode 0
+    if (!write_cmd_data8(0xFE, 0x00) || !write_cmd_data8(0xC4, 0x80) ||
+        !write_cmd_data8(0x3A, 0x55) || !write_cmd_data8(0x53, 0x20) ||
+        !write_cmd_data8(0x63, 0xFF) || !write_cmd_data8(0x51, 0x00) ||
+        !write_cmd_data8(0x58, 0x00) || !write_cmd_data8(0x35, 0x00)) return false;
     s_display_sleeping = false;
     gpio_intr_enable(LCD_TE_PIN);
+    return true;
 }
 
-void display_wake_display_on(uint8_t target_brightness) {
-    if (!spi_dev) return;
-    if (target_brightness < 25) target_brightness = 210;
-    if (!display_wait_flush_done()) {
-        ESP_LOGW(TAG, "display_wake_display_on: drain failed (in_flight=%d), skipping 0x29", s_in_flight_chunks);
-        return;
-    }
-    CS_HIGH();
-    s_saved_brightness = target_brightness;
-    s_pending_brightness = target_brightness;
-    write_cmd(0x29); // Display ON after Frame 1 is already in GRAM
+bool display_wake_display_on(uint8_t target_brightness) {
+    if (!spi_dev || s_display_sleeping || !display_wait_flush_done()) return false;
+    __atomic_store_n(&s_pending_brightness, -1, __ATOMIC_RELEASE);
+    if (!write_cmd(0x29)) return false;
     vTaskDelay(pdMS_TO_TICKS(20));
     for (int step = 1; step <= 4; step++) {
         uint8_t b = (uint8_t)((target_brightness * step) / 4);
-        write_cmd_data8(0x51, b);
+        if (!write_cmd_data8(0x51, b)) return false;
         if (step < 4) vTaskDelay(pdMS_TO_TICKS(5));
     }
+    s_saved_brightness = target_brightness;
+    return true;
 }
 
 void display_set_brightness_immediate(uint8_t level) {
     if (!spi_dev || s_display_sleeping) return;
-    s_saved_brightness = level;
-    s_pending_brightness = level;
+    __atomic_store_n(&s_pending_brightness, (int)level, __ATOMIC_RELEASE);
 }
 
 void display_sleep_exit(void) {
     if (!spi_dev || !s_display_sleeping) return;
-    display_wake_prepare();
-    display_wake_display_on(s_saved_brightness);
+    if (display_wake_prepare()) display_wake_display_on(s_saved_brightness);
 }
 
 bool display_is_sleeping(void) {
@@ -545,9 +562,8 @@ void display_draw_bitmap(int16_t x, int16_t y, const uint16_t *bitmap, int16_t w
     uint16_t y0 = y + LCD_ROW_OFFSET;
     uint16_t y1 = y + h - 1 + LCD_ROW_OFFSET;
 
-    write_cmd_data16_data16(0x2A, x0, x1);
-    write_cmd_data16_data16(0x2B, y0, y1);
-    write_cmd(0x2C); // Memory Write Start
+    if (!write_cmd_data16_data16(0x2A, x0, x1) ||
+        !write_cmd_data16_data16(0x2B, y0, y1) || !write_cmd(0x2C)) return;
 
     uint32_t total_bytes = (uint32_t)w * h * 2;
     const uint8_t *ptr = (const uint8_t *)bitmap;
@@ -597,8 +613,12 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
     }
 
     /* Prevent overlapping panel commands or overwriting shared descriptor pool */
-    if (s_in_flight_chunks > 0 || s_tx_faulted) {
+    if (s_command_pending || s_in_flight_chunks > 0 || s_tx_faulted) {
         if (!display_reap_done(0)) {
+            if (is_lvgl) {
+                s_lvgl_ack_pending = true;
+                s_partial_abort_pending = true;
+            }
             s_tx_fault_count++;
             s_last_fault_us = (uint32_t)esp_timer_get_time();
             return false;
@@ -681,9 +701,14 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
 
     uint64_t t_cmd0 = esp_timer_get_time();
     s_spi_stage = 6;
-    write_cmd_data16_data16(0x2A, x0, x1);
-    write_cmd_data16_data16(0x2B, y0, y1);
-    write_cmd(0x2C); // Memory Write Start
+    if (!write_cmd_data16_data16(0x2A, x0, x1) ||
+        !write_cmd_data16_data16(0x2B, y0, y1) || !write_cmd(0x2C)) {
+        if (is_lvgl) {
+            s_partial_abort_pending = true;
+            complete_lvgl_ack_if_idle();
+        }
+        return false;
+    }
     s_last_spi_cmd_time_us = (uint32_t)(esp_timer_get_time() - t_cmd0);
 
     const uint8_t *ptr = (const uint8_t *)bitmap;
@@ -862,29 +887,30 @@ esp_err_t display_co5300_init(void) {
     }
 
     // 4. Panel Init Sequence
-    write_cmd(0x01); // Software Reset
+    if (!write_cmd(0x01)) return ESP_FAIL; // Software Reset
     vTaskDelay(pdMS_TO_TICKS(120));
 
-    write_cmd(0x11); // Sleep Out
+    if (!write_cmd(0x11)) return ESP_FAIL; // Sleep Out
     vTaskDelay(pdMS_TO_TICKS(120));
 
-    write_cmd_data8(0xFE, 0x00);
-    write_cmd_data8(0xC4, 0x80); // Enable Quad SPI mode
-    write_cmd_data8(0x3A, 0x55); // 16-bit RGB565 format
-    write_cmd_data8(0x53, 0x20); // Write CTRL Display1
-    write_cmd_data8(0x63, 0xFF); // HBM Brightness (Max)
-    write_cmd(0x29);             // Display ON
+    if (!write_cmd_data8(0xFE, 0x00)) return ESP_FAIL;
+    if (!write_cmd_data8(0xC4, 0x80)) return ESP_FAIL; // Enable Quad SPI mode
+    if (!write_cmd_data8(0x3A, 0x55)) return ESP_FAIL; // 16-bit RGB565 format
+    if (!write_cmd_data8(0x53, 0x20)) return ESP_FAIL; // Write CTRL Display1
+    if (!write_cmd_data8(0x63, 0xFF)) return ESP_FAIL; // HBM Brightness (Max)
+    if (!write_cmd(0x29)) return ESP_FAIL;             // Display ON
     vTaskDelay(pdMS_TO_TICKS(20));
-    write_cmd_data8(0x51, 0xFF); // Normal Mode Brightness 100%
-    write_cmd_data8(0x58, 0x00); // Contrast Off (Normal)
+    if (!write_cmd_data8(0x51, 0xFF)) return ESP_FAIL; // Normal Mode Brightness 100%
+    if (!write_cmd_data8(0x58, 0x00)) return ESP_FAIL; // Contrast Off (Normal)
     vTaskDelay(pdMS_TO_TICKS(20));
 
     // 5. Enable Hardware Tearing Effect (TE) Line (Command 0x35: Mode 0 = V-Blank only)
-    write_cmd_data8(0x35, 0x00);
+    if (!write_cmd_data8(0x35, 0x00)) return ESP_FAIL;
 
     // 6. Configure Hardware TE Pin (GPIO 21) as Rising Edge Interrupt
     s_te_sem = xSemaphoreCreateBinary();
     s_dma_flush_sem = xSemaphoreCreateBinary();
+    if (!s_te_sem || !s_dma_flush_sem) return ESP_ERR_NO_MEM;
     gpio_config_t te_cfg = {
         .pin_bit_mask = (1ULL << LCD_TE_PIN),
         .mode = GPIO_MODE_INPUT,

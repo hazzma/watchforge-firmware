@@ -32,12 +32,14 @@ bool ui_is_display_sleeping(void);
 bool ui_is_on_home(void);
 void ui_sleep_screen(void);
 void ui_wake_screen(void);
-void ui_suspend_for_sleep(void);
-void ui_resume_and_render_first_frame(void);
-void ui_unpark_lvgl_task(void);
-void ui_aod_enter_and_render(uint8_t hour, uint8_t min, const char *date_str, uint8_t soc_pct, uint8_t hw_bright);
-void ui_aod_render_tick(uint8_t hour, uint8_t min, const char *date_str, uint8_t soc_pct, bool advance_shift, uint8_t hw_bright);
-void ui_aod_exit(void);
+// Power transitions are synchronous requests to lvgl_task. Callers must
+// serialize through the power transition gate and must not hold lvgl_mutex.
+bool ui_panel_sleep(void);
+bool ui_panel_wake(uint8_t brightness, bool reset);
+void main_panel_reset(bool vibrate);
+void ui_print_crash_status(void);
+bool ui_aod_enter_and_render(uint8_t hour, uint8_t min, const char *date_str, uint8_t soc_pct, uint8_t hw_bright);
+bool ui_aod_render_tick(uint8_t hour, uint8_t min, const char *date_str, uint8_t soc_pct, bool advance_shift, uint8_t hw_bright);
 void ui_show_volume_hud(uint8_t vol_pct);
 void ui_open_power_confirm(void);
 void ui_power_off_now(void);

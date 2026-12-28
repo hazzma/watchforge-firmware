@@ -34,6 +34,7 @@
 #include "diag_cli.h"
 #include "driver/rtc_io.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -59,15 +60,27 @@ static uint8_t            s_cur_batt = 88;
 SemaphoreHandle_t lvgl_mutex = NULL;
 static lv_obj_t *fps_label = NULL;
 static esp_timer_handle_t s_tick_timer = NULL;
-static SemaphoreHandle_t s_lvgl_wake_sem = NULL;
-static volatile bool s_lvgl_parked = false;
-static volatile int64_t s_lvgl_hb_us = 0;
+typedef enum { PANEL_SLEEP = 13, PANEL_AOD_SHOW, PANEL_AOD_UPDATE, PANEL_WAKE } panel_op_t;
+typedef struct {
+    panel_op_t op;
+    uint8_t hour, minute, soc, brightness;
+    bool shift, reset;
+    char date[32];
+} panel_request_t;
+
+static QueueHandle_t s_panel_requests, s_panel_replies;
+static TaskHandle_t s_display_task;
+static volatile bool s_shutdown_requested;
+static bool s_showing_aod;
+static volatile uint32_t s_lvgl_hb_ms;
+static uint32_t ui_now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
 static volatile uint8_t s_wdt_arb_mode = 0, s_wdt_arb_state = 0, s_wdt_arb_orig = 0, s_wdt_arb_tgt = 0;
 static volatile uint8_t s_lvgl_stage = 0, s_wdt_band_idx = 0;
 static volatile int16_t s_wdt_disp_px = 0;
 static esp_timer_handle_t s_lvgl_wdt_timer = NULL;
 
-#define WF_WDT_PM_MAGIC 0x57464844UL
+#define WF_WDT_PM_MAGIC 0x57464845UL
 #define WF_LVGL_FREEZE_TIMEOUT_MS 10000
 typedef struct {
     uint32_t magic;
@@ -88,48 +101,46 @@ typedef struct {
 } wf_wdt_pm_t;
 RTC_NOINIT_ATTR static wf_wdt_pm_t s_wdt_pm;
 
+static void record_display_stall(uint32_t age_ms) {
+    // The periodic watchdog and the synchronous caller can expire together.
+    static uint32_t restarting;
+    if (__atomic_exchange_n(&restarting, 1, __ATOMIC_SEQ_CST)) return;
+    display_tx_postmortem_t pm;
+    display_get_tx_postmortem(&pm);
+    uint8_t sst = display_get_spi_stage(), sop = 0, schk = 0;
+    int32_t sret = 0;
+    display_get_spi_debug(&sop, &schk, &sret);
+    if (s_wdt_pm.magic != WF_WDT_PM_MAGIC) {
+        memset(&s_wdt_pm, 0, sizeof(s_wdt_pm));
+        s_wdt_pm.magic = WF_WDT_PM_MAGIC;
+    }
+    s_wdt_pm.count++;
+    s_wdt_pm.age_ms = (uint32_t)age_ms;
+    s_wdt_pm.mode = s_wdt_arb_mode;
+    s_wdt_pm.state = s_wdt_arb_state;
+    s_wdt_pm.origin = s_wdt_arb_orig;
+    s_wdt_pm.target = s_wdt_arb_tgt;
+    s_wdt_pm.lvgl_stage = s_lvgl_stage;
+    s_wdt_pm.spi_stage = sst;
+    s_wdt_pm.spi_opcode = sop;
+    s_wdt_pm.spi_chunk = schk;
+    s_wdt_pm.spi_ret = sret;
+    s_wdt_pm.band_idx = s_wdt_band_idx;
+    s_wdt_pm.disp_px = s_wdt_disp_px;
+    s_wdt_pm.pm = pm;
+    diag_rtc_trace(249);
+    // Never wait for a USB console lock from the timer task.
+    esp_restart();
+}
+
 static void lvgl_wdt_cb(void *arg) {
     (void)arg;
-    if (!lvgl_ready || s_display_sleeping || s_lvgl_parked) return;
-    int64_t hb = s_lvgl_hb_us;
-    if (hb <= 0) return;
-    int64_t age_ms = (esp_timer_get_time() - hb) / 1000;
-    if (age_ms >= WF_LVGL_FREEZE_TIMEOUT_MS) {
-        display_tx_postmortem_t pm;
-        display_get_tx_postmortem(&pm);
-        uint8_t sst = display_get_spi_stage(), sop = 0, schk = 0;
-        int32_t sret = 0;
-        display_get_spi_debug(&sop, &schk, &sret);
-        if (s_wdt_pm.magic != WF_WDT_PM_MAGIC) {
-            memset(&s_wdt_pm, 0, sizeof(s_wdt_pm));
-            s_wdt_pm.magic = WF_WDT_PM_MAGIC;
-        }
-        s_wdt_pm.count++;
-        s_wdt_pm.age_ms = (uint32_t)age_ms;
-        s_wdt_pm.mode = s_wdt_arb_mode;
-        s_wdt_pm.state = s_wdt_arb_state;
-        s_wdt_pm.origin = s_wdt_arb_orig;
-        s_wdt_pm.target = s_wdt_arb_tgt;
-        s_wdt_pm.lvgl_stage = s_lvgl_stage;
-        s_wdt_pm.spi_stage = sst;
-        s_wdt_pm.spi_opcode = sop;
-        s_wdt_pm.spi_chunk = schk;
-        s_wdt_pm.spi_ret = sret;
-        s_wdt_pm.band_idx = s_wdt_band_idx;
-        s_wdt_pm.disp_px = s_wdt_disp_px;
-        s_wdt_pm.pm = pm;
-        diag_rtc_trace(249);
-        printf("[WDT] LVGL freeze (age=%lldms m=%u st=%u %u->%u l=%u s=%u op=0x%02X ch=%u ret=%ld b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu) -> reboot\n",
-               (long long)age_ms, (unsigned)s_wdt_arb_mode, (unsigned)s_wdt_arb_state,
-               (unsigned)s_wdt_arb_orig, (unsigned)s_wdt_arb_tgt,
-               (unsigned)s_lvgl_stage, (unsigned)sst, (unsigned)sop, (unsigned)schk, (long)sret,
-               (unsigned)s_wdt_band_idx, (int)s_wdt_disp_px,
-               (int)pm.last_owner, (unsigned long)pm.queued_chunks, (unsigned long)pm.returned_chunks,
-               pm.in_flight_chunks, pm.lvgl_ack_pending ? 1 : 0, pm.tx_faulted ? 1 : 0,
-               (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
-        fflush(stdout);
-        esp_restart();
-    }
+    if (!lvgl_ready || s_display_sleeping) return;
+    // A single 32-bit load on S3, including across millisecond wrap.
+    uint32_t hb = s_lvgl_hb_ms;
+    uint32_t age = ui_now_ms() - hb;
+    if (age >= WF_LVGL_FREEZE_TIMEOUT_MS && hb == s_lvgl_hb_ms && !s_display_sleeping)
+        record_display_stall(age);
 }
 static volatile bool s_refresh_live_pending = false;
 static volatile bool s_music_refresh_pending = false;
@@ -1661,6 +1672,114 @@ static void run_attribution_audit(void) {
 
 static void wfs_run_row_benchmark(void);
 
+// Executed exclusively by lvgl_task between complete frames. Never run
+// LVGL rendering on the smaller power or button task stacks.
+static bool panel_drain(void) {
+    if (!display_wait_flush_done() || display_has_lvgl_ack_pending()) return false;
+    s_has_in_flight_slice = false;
+    return true;
+}
+
+static bool panel_redraw(void) {
+    if (!lv_scr_act()) return false;
+    lv_obj_invalidate(lv_scr_act());
+    lv_refr_now(NULL);
+    if (!panel_drain() || display_consume_partial_abort()) return false;
+    display_apply_pending_brightness();
+    return panel_drain();
+}
+
+static void panel_set_parked(bool parked) {
+    if (parked == s_display_sleeping) return;
+    if (parked) {
+        s_display_sleeping = true;
+        ui_gesture_set_enabled(false);
+        lv_timer_enable(false);
+        esp_timer_stop(s_tick_timer);
+        if (s_lvgl_wdt_timer) esp_timer_stop(s_lvgl_wdt_timer);
+    } else {
+        lv_timer_enable(true);
+        ui_gesture_set_enabled(true);
+        s_lvgl_hb_ms = ui_now_ms();
+        s_display_sleeping = false;
+        esp_timer_start_periodic(s_tick_timer, 1000);
+        if (s_lvgl_wdt_timer) esp_timer_start_periodic(s_lvgl_wdt_timer, 2000000ULL);
+    }
+}
+
+static bool panel_execute(const panel_request_t *r) {
+    s_lvgl_stage = (uint8_t)r->op;
+    if (!panel_drain()) return false;
+    if (r->op == PANEL_AOD_UPDATE && (!s_display_sleeping || !s_showing_aod)) return false;
+
+    if (!s_display_sleeping && r->op != PANEL_WAKE) {
+        bool busy = wfs_arb_is_busy(&s_wfs_arb);
+        wfs_tile_t restore = WFS_TILE_HOME;
+        wfs_arb_abort(&s_wfs_arb, WFS_FB_ABORTED_SLEEP, &restore);
+        if (busy && ui_main_tileview && !ui_apps_is_open()) {
+            uint8_t col, row;
+            wfs_tile_col_row(restore, &col, &row);
+            lv_obj_set_tile_id(ui_main_tileview, col, row, LV_ANIM_OFF);
+            if (row == 1) cur_h_tile_idx = col;
+        }
+        s_wfs_stats.active = false;
+        wf_sg_on_screen_change(&s_wf_sg);
+        if (s_touch_indev) lv_indev_reset(s_touch_indev, NULL);
+    }
+
+    if (r->op == PANEL_SLEEP) {
+        if (!display_sleep_enter()) return false;
+        if (s_showing_aod) ui_aod_hide();
+        s_showing_aod = false;
+        panel_set_parked(true);
+        return true;
+    }
+
+    bool was_off = display_is_sleeping();
+    // The shared CST9217/CO5300 reset pin must only move after draining.
+    // A retry following a partial wake must also restore panel registers.
+    bool reset = r->reset || (was_off && r->op == PANEL_AOD_SHOW && !dm_get_double_tap_wake_en());
+    if (reset) main_panel_reset(r->op == PANEL_WAKE);
+    if ((reset || was_off) && !display_wake_prepare()) return false;
+    if (r->op == PANEL_WAKE) {
+        if (s_showing_aod) ui_aod_hide();
+        s_showing_aod = false;
+        if (!panel_redraw() || !display_wake_display_on(r->brightness)) return false;
+        // No other task should take the TE semaphore while rendering resumes.
+        if (!display_wait_te(40)) diag_rtc_trace(217);
+        panel_set_parked(false);
+        return true;
+    }
+
+    display_set_brightness(r->brightness);
+    if (r->op == PANEL_AOD_SHOW) {
+        ui_aod_show(r->hour, r->minute, r->date, r->soc, true);
+        s_showing_aod = true;
+    } else {
+        ui_aod_update(r->hour, r->minute, r->date, r->soc, r->shift);
+    }
+    if (!panel_redraw()) return false;
+    if (was_off && !display_wake_display_on(r->brightness)) return false;
+    panel_set_parked(true);
+    return true;
+}
+
+static bool service_panel_request(void) {
+    panel_request_t req;
+    // No idle polling while parked. The waiting caller covers the watchdog
+    // deadline during OFF/AOD operations even when periodic timers are stopped.
+    if (xQueueReceive(s_panel_requests, &req, s_display_sleeping ? portMAX_DELAY : 0) != pdTRUE)
+        return false;
+    bool ok = false;
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(250)) == pdTRUE) {
+        ok = panel_execute(&req);
+        xSemaphoreGive(lvgl_mutex);
+    }
+    if (!ok) diag_rtc_trace((uint8_t)(200 + req.op));
+    xQueueSend(s_panel_replies, &ok, 0);
+    return true;
+}
+
 static void lvgl_display_task(void *pvParameters) {
     ESP_LOGI(TAG, "LVGL Display Task started on Core %d (Full-Frame PSRAM @ 60 FPS)", xPortGetCoreID());
     int64_t fps_last_time = esp_timer_get_time();
@@ -1682,18 +1801,19 @@ static void lvgl_display_task(void *pvParameters) {
     // FPS overlay disabled for clean watch UI
 
     while (1) {
-        if (!lvgl_ready || s_display_sleeping) {
-            if (s_display_sleeping && s_lvgl_wake_sem) {
-                s_lvgl_parked = true;
-                xSemaphoreTake(s_lvgl_wake_sem, portMAX_DELAY);
-                s_lvgl_hb_us = esp_timer_get_time();
-                s_lvgl_parked = false;
-            } else {
-                vTaskDelay(pdMS_TO_TICKS(10));
-            }
+        if (service_panel_request()) continue;
+        if (s_display_sleeping) continue;
+        // Polling an unrecovered descriptor is not display progress. Never
+        // let the heartbeat hide a permanent stall or start another frame.
+        if (display_is_tx_faulted() && !panel_drain()) {
+            vTaskDelay(pdMS_TO_TICKS(1));
             continue;
         }
-        s_lvgl_hb_us = esp_timer_get_time();
+        s_lvgl_hb_ms = ui_now_ms();
+        if (s_shutdown_requested) {
+            s_shutdown_requested = false;
+            ui_power_off_now();
+        }
         s_lvgl_stage = 1;
         s_wdt_arb_mode = (uint8_t)s_wfs_arb.mode;
         s_wdt_arb_state = (uint8_t)s_wfs_arb.state;
@@ -2121,22 +2241,22 @@ void ui_integration_init(void) {
     }
 
     // 1. Initialize Hardware CO5300 Display Driver @ 80MHz
-    display_co5300_init();
+    ESP_ERROR_CHECK(display_co5300_init());
 
     // 2. Initialize LVGL Core
     lv_init();
 
-    if (!s_lvgl_wake_sem) {
-        s_lvgl_wake_sem = xSemaphoreCreateBinary();
-    }
+    s_panel_requests = xQueueCreate(1, sizeof(panel_request_t));
+    s_panel_replies = xQueueCreate(1, sizeof(bool));
+    ESP_ERROR_CHECK(lvgl_mutex && s_panel_requests && s_panel_replies ? ESP_OK : ESP_ERR_NO_MEM);
 
     // High-Resolution 1ms Periodic Tick Timer for LVGL
     const esp_timer_create_args_t tick_timer_args = {
         .callback = &lv_tick_task,
         .name = "lv_tick_timer"
     };
-    esp_timer_create(&tick_timer_args, &s_tick_timer);
-    esp_timer_start_periodic(s_tick_timer, 1000); // 1ms
+    ESP_ERROR_CHECK(esp_timer_create(&tick_timer_args, &s_tick_timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(s_tick_timer, 1000)); // 1ms
 
     // 3. Allocate Double Buffers strictly in Internal DMA RAM for ultra-low latency & zero-copy QSPI DMA
     int lines = LVGL_BUF_LINES;
@@ -2158,6 +2278,7 @@ void ui_integration_init(void) {
 
     ESP_LOGI(TAG, "Allocated LVGL double buffers in Internal DMA SRAM (%d lines, %zu bytes each)", lines, buf_bytes);
 
+    ESP_ERROR_CHECK(buf1 && buf2 ? ESP_OK : ESP_ERR_NO_MEM);
     lv_disp_draw_buf_init(&draw_buf, buf1, buf2, buf_pixels);
 
     // 4. Register Display Driver with Hardware Coordinate Rounder
@@ -2243,30 +2364,31 @@ void ui_integration_init(void) {
     (void)wifi_add_net_event_cb;
 
     lvgl_ready = true;
-    s_lvgl_hb_us = esp_timer_get_time();
+    s_lvgl_hb_ms = ui_now_ms();
     if (!s_lvgl_wdt_timer) {
         const esp_timer_create_args_t wdt_args = {
             .callback = lvgl_wdt_cb,
             .name = "lvgl_wdt",
             .skip_unhandled_events = true,
         };
-        if (esp_timer_create(&wdt_args, &s_lvgl_wdt_timer) == ESP_OK) {
-            esp_timer_start_periodic(s_lvgl_wdt_timer, 2000000ULL);
-        }
+        ESP_ERROR_CHECK(esp_timer_create(&wdt_args, &s_lvgl_wdt_timer));
+        ESP_ERROR_CHECK(esp_timer_start_periodic(s_lvgl_wdt_timer, 2000000ULL));
     }
 
     // 8. Spawn LVGL Display Task on Core 1 (Priority 5)
     BaseType_t task_ok = xTaskCreatePinnedToCore(lvgl_display_task, "lvgl_task", 12288,
         NULL,
         5,
-        NULL,
+        &s_display_task,
         1 // Pinned to Core 1
     );
     if (task_ok != pdPASS) {
+        lvgl_ready = false;
         ESP_LOGE(TAG, "CRITICAL: Failed to create lvgl_task! Free internal SRAM: %zu",
                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     }
 
+    ESP_ERROR_CHECK(task_ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_LOGI(TAG, "LVGL Integration initialized successfully on Core 1 (CMF Watch Pro @ 80MHz)");
 }
 
@@ -2345,8 +2467,8 @@ static bool wfs_patch_home_area(const lv_area_t *area) {
 
 void ui_update_time(uint8_t hour, uint8_t min, uint8_t sec, const char *date_str) {
     if (!lvgl_ready || s_display_sleeping) return;
-    if (!ui_is_on_home()) return;
     if (!ui_lvgl_lock()) return;
+    if (s_display_sleeping || !ui_is_on_home()) { ui_lvgl_unlock(); return; }
 
     static int s_last_h = -1, s_last_m = -1, s_last_s = -1, s_last_wf = -1;
     static char s_last_date[32] = "";
@@ -2421,8 +2543,8 @@ void ui_update_health(uint32_t steps, uint16_t bpm, uint8_t spo2, uint16_t co2) 
 }
 
 void ui_update_imu(float ax_g, float ay_g) {
-    if (!lvgl_ready || s_display_sleeping || !ui_is_on_home()) return;
-    if (!ui_lvgl_lock()) return;
+    if (!lvgl_ready || !ui_lvgl_lock()) return;
+    if (s_display_sleeping || !ui_is_on_home()) { ui_lvgl_unlock(); return; }
     ui_wf_update_imu_eyes(ax_g, ay_g);
     ui_lvgl_unlock();
 }
@@ -2440,114 +2562,43 @@ bool ui_is_on_home(void) {
     return lv_tileview_get_tile_act(ui_main_tileview) == ui_tile_home_obj;
 }
 
-void ui_suspend_for_sleep(void) {
-    if (!lvgl_ready) return;
-    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        ui_gesture_set_enabled(false);
-        lv_anim_del_all();
-        lv_timer_enable(false);
-        s_display_sleeping = true;
-        xSemaphoreGive(lvgl_mutex);
-    } else {
-        s_display_sleeping = true;
+// Exactly one caller at a time (power transition gate). Commands are copied,
+// never pointers into an event task stack. A timeout cannot be followed by
+// another request that might accidentally consume the late reply.
+static bool panel_call(panel_request_t req) {
+    if (!lvgl_ready || !s_display_task || xTaskGetCurrentTaskHandle() == s_display_task)
+        return false;
+    bool ok = false;
+    uint32_t start = ui_now_ms();
+    if (xQueueSend(s_panel_requests, &req, 0) != pdTRUE) return false;
+    if (xQueueReceive(s_panel_replies, &ok, pdMS_TO_TICKS(WF_LVGL_FREEZE_TIMEOUT_MS)) != pdTRUE) {
+        record_display_stall(ui_now_ms() - start);
+        return false;
     }
-    if (s_tick_timer) {
-        esp_timer_stop(s_tick_timer);
-    }
-    if (s_lvgl_wdt_timer) {
-        esp_timer_stop(s_lvgl_wdt_timer);
-    }
-    bool parked = false;
-    for (int i = 0; i < 20; i++) {
-        if (s_lvgl_parked) { parked = true; break; }
-        vTaskDelay(pdMS_TO_TICKS(5));
-    }
-    if (!parked) {
-        ESP_LOGW(TAG, "ui_suspend_for_sleep: timed out waiting for lvgl_task park (l=%u s=%u)",
-                 (unsigned)s_lvgl_stage, (unsigned)display_get_spi_stage());
-    }
-    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        if (s_has_in_flight_slice || display_has_lvgl_ack_pending()) {
-            if (!display_wait_flush_done()) {
-                ESP_LOGW(TAG, "ui_suspend_for_sleep: display drain failed");
-            }
-            s_has_in_flight_slice = false;
-        }
-        xSemaphoreGive(lvgl_mutex);
-    }
+    return ok;
 }
 
-void ui_resume_and_render_first_frame(void) {
-    if (!lvgl_ready) return;
-    if (s_tick_timer) {
-        esp_timer_start_periodic(s_tick_timer, 1000);
-    }
-    s_lvgl_hb_us = esp_timer_get_time();
-    if (s_lvgl_wdt_timer) {
-        esp_timer_start_periodic(s_lvgl_wdt_timer, 2000000ULL);
-    }
-    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        s_display_sleeping = false;
-        lv_timer_enable(true);
-        ui_gesture_set_enabled(true);
-        lv_obj_invalidate(lv_scr_act());
-        lv_refr_now(NULL); // Render Frame 1 to GRAM BEFORE Display ON
-        if (s_has_in_flight_slice) {
-            display_wait_flush_done();
-            s_has_in_flight_slice = false;
-        }
-        xSemaphoreGive(lvgl_mutex);
-    } else {
-        s_display_sleeping = false;
-    }
+bool ui_panel_sleep(void) {
+    return panel_call((panel_request_t){.op=PANEL_SLEEP});
+}
+bool ui_panel_wake(uint8_t brightness, bool reset) {
+    return panel_call((panel_request_t){.op=PANEL_WAKE, .brightness=brightness, .reset=reset});
 }
 
-void ui_unpark_lvgl_task(void) {
-    if (s_lvgl_wake_sem) {
-        xSemaphoreGive(s_lvgl_wake_sem);
-    }
+static bool panel_clock(panel_op_t op, uint8_t h, uint8_t m, const char *date,
+                        uint8_t soc, bool shift, uint8_t brightness) {
+    panel_request_t req = {.op=op, .hour=h, .minute=m, .soc=soc,
+                           .brightness=brightness, .shift=shift};
+    snprintf(req.date, sizeof(req.date), "%s", date ? date : "--");
+    return panel_call(req);
 }
 
-void ui_aod_enter_and_render(uint8_t hour, uint8_t min, const char *date_str, uint8_t soc_pct, uint8_t hw_bright) {
-    if (!lvgl_ready) return;
-    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        display_set_brightness(hw_bright);
-        ui_aod_show(hour, min, date_str, soc_pct, true);
-        s_display_sleeping = false;
-        lv_refr_now(NULL);
-        if (s_has_in_flight_slice) {
-            display_wait_flush_done();
-            s_has_in_flight_slice = false;
-        }
-        display_apply_pending_brightness();
-        s_display_sleeping = true;
-        xSemaphoreGive(lvgl_mutex);
-    }
+bool ui_aod_enter_and_render(uint8_t h, uint8_t m, const char *date, uint8_t soc, uint8_t brightness) {
+    return panel_clock(PANEL_AOD_SHOW, h, m, date, soc, false, brightness);
 }
 
-void ui_aod_render_tick(uint8_t hour, uint8_t min, const char *date_str, uint8_t soc_pct, bool advance_shift, uint8_t hw_bright) {
-    if (!lvgl_ready) return;
-    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        display_set_brightness(hw_bright);
-        ui_aod_update(hour, min, date_str, soc_pct, advance_shift);
-        s_display_sleeping = false;
-        lv_refr_now(NULL);
-        if (s_has_in_flight_slice) {
-            display_wait_flush_done();
-            s_has_in_flight_slice = false;
-        }
-        display_apply_pending_brightness();
-        s_display_sleeping = true;
-        xSemaphoreGive(lvgl_mutex);
-    }
-}
-
-void ui_aod_exit(void) {
-    if (!lvgl_ready) return;
-    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        ui_aod_hide();
-        xSemaphoreGive(lvgl_mutex);
-    }
+bool ui_aod_render_tick(uint8_t h, uint8_t m, const char *date, uint8_t soc, bool shift, uint8_t brightness) {
+    return panel_clock(PANEL_AOD_UPDATE, h, m, date, soc, shift, brightness);
 }
 
 void ui_sleep_screen(void) {
@@ -2566,6 +2617,11 @@ void ui_open_power_confirm(void) {
 }
 
 void ui_power_off_now(void) {
+    if (xTaskGetCurrentTaskHandle() != s_display_task) {
+        s_shutdown_requested = true;
+        pwr_state_request_on("shutdown");
+        return;
+    }
     main_persist_rtc_now();
     dm_flush_nvs();
 
@@ -2580,12 +2636,12 @@ void ui_power_off_now(void) {
         return;
     }
 
+    if (!display_sleep_enter()) return;
     s_display_sleeping = true;
     max30103_shutdown();
     touch_cst9217_sleep();
     lsm6dso_set_tilt_wake_enabled(false);
     lsm6dso_clear_tilt_int();
-    display_sleep_enter();
     gpio_hold_dis(LCD_EN_PIN);
     gpio_set_level(LCD_EN_PIN, 0);
     gpio_set_level(GPIO_NUM_41, 0);
@@ -3337,22 +3393,7 @@ void ui_wf_swipe_print_status(void) {
            (unsigned long)pm.last_fault_us, (unsigned long)pm.last_progress_us,
            (unsigned long)pm.last_submit_us, (unsigned long)pm.last_done_us,
            (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
-    if (s_wdt_pm.magic == WF_WDT_PM_MAGIC && s_wdt_pm.count > 0) {
-        printf("  wdt_pm: count=%lu age=%lums m=%u st=%u %u->%u l=%u s=%u op=0x%02X ch=%u ret=%ld b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu\n",
-               (unsigned long)s_wdt_pm.count, (unsigned long)s_wdt_pm.age_ms,
-               (unsigned)s_wdt_pm.mode, (unsigned)s_wdt_pm.state,
-               (unsigned)s_wdt_pm.origin, (unsigned)s_wdt_pm.target,
-               (unsigned)s_wdt_pm.lvgl_stage, (unsigned)s_wdt_pm.spi_stage,
-               (unsigned)s_wdt_pm.spi_opcode, (unsigned)s_wdt_pm.spi_chunk, (long)s_wdt_pm.spi_ret,
-               (unsigned)s_wdt_pm.band_idx, (int)s_wdt_pm.disp_px,
-               (int)s_wdt_pm.pm.last_owner,
-               (unsigned long)s_wdt_pm.pm.queued_chunks, (unsigned long)s_wdt_pm.pm.returned_chunks,
-               s_wdt_pm.pm.in_flight_chunks, s_wdt_pm.pm.lvgl_ack_pending ? 1 : 0,
-               s_wdt_pm.pm.tx_faulted ? 1 : 0, (unsigned)s_wdt_pm.pm.cs_level,
-               (unsigned long)s_wdt_pm.pm.ack_callbacks);
-    } else {
-        printf("  wdt_pm: none\n");
-    }
+    ui_print_crash_status();
     printf("  mem: int_min=%zu dma_max=%zu psram_free=%zu\n",
            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
            heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
@@ -3436,3 +3477,26 @@ void ui_wf_scroll_print_status(void) {
 }
 
 
+
+void ui_print_crash_status(void) {
+    printf("  ui: stage=%u parked=%d stack_min_bytes=%lu\n",
+           (unsigned)s_lvgl_stage, (int)s_display_sleeping,
+           s_display_task ? (unsigned long)uxTaskGetStackHighWaterMark(s_display_task) : 0UL);
+    if (s_wdt_pm.magic == WF_WDT_PM_MAGIC && s_wdt_pm.count > 0) {
+        printf("  stalled_command=%d\n", (int)s_wdt_pm.pm.command_pending);
+        printf("  wdt_pm: count=%lu age=%lums m=%u st=%u %u->%u l=%u s=%u op=0x%02X ch=%u ret=%ld b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu\n",
+               (unsigned long)s_wdt_pm.count, (unsigned long)s_wdt_pm.age_ms,
+               (unsigned)s_wdt_pm.mode, (unsigned)s_wdt_pm.state,
+               (unsigned)s_wdt_pm.origin, (unsigned)s_wdt_pm.target,
+               (unsigned)s_wdt_pm.lvgl_stage, (unsigned)s_wdt_pm.spi_stage,
+               (unsigned)s_wdt_pm.spi_opcode, (unsigned)s_wdt_pm.spi_chunk, (long)s_wdt_pm.spi_ret,
+               (unsigned)s_wdt_pm.band_idx, (int)s_wdt_pm.disp_px,
+               (int)s_wdt_pm.pm.last_owner,
+               (unsigned long)s_wdt_pm.pm.queued_chunks, (unsigned long)s_wdt_pm.pm.returned_chunks,
+               s_wdt_pm.pm.in_flight_chunks, s_wdt_pm.pm.lvgl_ack_pending ? 1 : 0,
+               s_wdt_pm.pm.tx_faulted ? 1 : 0, (unsigned)s_wdt_pm.pm.cs_level,
+               (unsigned long)s_wdt_pm.pm.ack_callbacks);
+    } else {
+        printf("  wdt_pm: none\n");
+    }
+}
