@@ -73,9 +73,25 @@ typedef struct {
     uint32_t partial_err_count;
 } power_chrg_diag_t;
 
+typedef enum {
+    RTW_EFF_OFF = 0,
+    RTW_EFF_ACCEL_250MS = 1,
+    RTW_EFF_ORIG_GYRO_80MS = 2,
+    RTW_EFF_HW_INT = 3
+} rtw_eff_mode_t;
+
 typedef struct {
     bool rtw_enabled;
+    rtw_eff_mode_t req_mode;
+    rtw_eff_mode_t eff_mode;
+    const char *mode_reason;
+    bool pin_verified;
+    bool stopped_on_err;
     int gpio15_lvl;
+    uint32_t timer_fires;
+    uint32_t svc_calls;
+    uint32_t valid_reads;
+    uint32_t read_errors;
     uint32_t isr_count;
     uint32_t wake_count;
     uint32_t reject_count;
@@ -85,6 +101,9 @@ typedef struct {
 
 void power_get_chrg_diag(power_chrg_diag_t *out);
 void power_get_rtw_diag(power_rtw_diag_t *out);
+void power_set_rtw_pin_verified(bool verified);
+bool power_set_rtw_mode_req(const char *mode_str);
+const char *power_rtw_mode_str(rtw_eff_mode_t m);
 
 #ifdef __cplusplus
 }

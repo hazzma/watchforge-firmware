@@ -75,8 +75,10 @@ static const char *TAG = "MAIN";
 #define NOTIFY_CALL_EVT        (1U << 16)
 #define NOTIFY_BTN_REBOOT_COMBO (1U << 17)
 
-// --- Raise-to-Wake (RTW) Accel + Gyro Fusion Tunables ---
-#define RTW_POLL_MS             80U         // IMU sample cadence while OFF/AOD (ms)
+// --- Raise-to-Wake (RTW) Tunables & Safe Effective-Mode Control ---
+#define RTW_POLL_MS             80U         // Opt-in gyro+accel fusion cadence (ms)
+#define RTW_ACCEL_POLL_MS       250U        // Opt-in accel-only cadence (ms, gyro OFF)
+#define RTW_MAX_ERR_STREAK      8           // Stop poll timer after consecutive read errors
 #define RTW_GYRO_MIN_DPS        110.0f      // Wrist-twist angular velocity threshold (100-140 dps)
 #define RTW_MOTION_WINDOW_MS    700         // Max window after wrist twist for dwell to complete
 #define RTW_PITCH_MIN_DEG       15.0f       // Viewing window min tilt from horizontal (deg)
@@ -103,6 +105,66 @@ static uint32_t s_rtw_wake_count = 0;
 static uint32_t s_rtw_reject_count = 0;
 static const char *s_rtw_last_reject = "none";
 static float s_rtw_last_az_g = 0.0f;
+static volatile rtw_eff_mode_t s_rtw_req_mode = RTW_EFF_OFF; /* Safe diagnostic default: no auto polling */
+static volatile rtw_eff_mode_t s_rtw_eff_mode = RTW_EFF_OFF;
+static const char *s_rtw_mode_reason = "default_off";
+static volatile bool s_rtw_pin_verified = false;
+static volatile bool s_rtw_stopped_on_err = false;
+static volatile uint32_t s_rtw_timer_fires = 0;
+static uint32_t s_rtw_svc_calls = 0;
+static uint32_t s_rtw_valid_reads = 0;
+static uint32_t s_rtw_read_errors = 0;
+static uint8_t s_rtw_err_streak = 0;
+
+const char *power_rtw_mode_str(rtw_eff_mode_t m) {
+    switch (m) {
+        case RTW_EFF_OFF:            return "off";
+        case RTW_EFF_ACCEL_250MS:    return "accel";
+        case RTW_EFF_ORIG_GYRO_80MS: return "orig";
+        case RTW_EFF_HW_INT:         return "int";
+        default:                     return "?";
+    }
+}
+
+static rtw_eff_mode_t rtw_resolve_effective_mode(const char **out_reason) {
+    if (!dm_get_raise_to_wake_en()) {
+        if (out_reason) *out_reason = "pref_off";
+        return RTW_EFF_OFF;
+    }
+    if (s_rtw_req_mode == RTW_EFF_OFF) {
+        if (out_reason) *out_reason = s_rtw_pin_verified ? "req_off" : "pin_unverified_default_off";
+        return RTW_EFF_OFF;
+    }
+    if (!lsm6dso_is_healthy()) {
+        if (out_reason) *out_reason = "imu_unhealthy";
+        return RTW_EFF_OFF;
+    }
+    if (s_rtw_req_mode == RTW_EFF_HW_INT && !s_rtw_pin_verified) {
+        if (out_reason) *out_reason = "pin_unverified";
+        return RTW_EFF_OFF;
+    }
+    if (out_reason) *out_reason = "ok";
+    return s_rtw_req_mode;
+}
+
+void power_set_rtw_pin_verified(bool verified) {
+    s_rtw_pin_verified = verified;
+}
+
+bool power_set_rtw_mode_req(const char *mode_str) {
+    if (!mode_str) return false;
+    if (strcmp(mode_str, "off") == 0) s_rtw_req_mode = RTW_EFF_OFF;
+    else if (strcmp(mode_str, "accel") == 0) s_rtw_req_mode = RTW_EFF_ACCEL_250MS;
+    else if (strcmp(mode_str, "orig") == 0) s_rtw_req_mode = RTW_EFF_ORIG_GYRO_80MS;
+    else if (strcmp(mode_str, "int") == 0) s_rtw_req_mode = RTW_EFF_HW_INT;
+    else return false;
+    s_rtw_stopped_on_err = false;
+    s_rtw_err_streak = 0;
+    const char *why = "ok";
+    s_rtw_eff_mode = rtw_resolve_effective_mode(&why);
+    s_rtw_mode_reason = why;
+    return true;
+}
 
 static bool power_is_charging_eval(bool debounce, float *out_crate) {
     int chrg_stat = gpio_get_level(CHRG_STAT_PIN);
@@ -178,8 +240,19 @@ void power_get_chrg_diag(power_chrg_diag_t *out) {
 
 void power_get_rtw_diag(power_rtw_diag_t *out) {
     if (!out) return;
+    const char *why = "ok";
+    rtw_eff_mode_t eff = rtw_resolve_effective_mode(&why);
     out->rtw_enabled = dm_get_raise_to_wake_en();
+    out->req_mode = s_rtw_req_mode;
+    out->eff_mode = eff;
+    out->mode_reason = s_rtw_stopped_on_err ? "i2c_err_stop" : why;
+    out->pin_verified = s_rtw_pin_verified;
+    out->stopped_on_err = s_rtw_stopped_on_err;
     out->gpio15_lvl = gpio_get_level(GYRO_INT_PIN);
+    out->timer_fires = s_rtw_timer_fires;
+    out->svc_calls = s_rtw_svc_calls;
+    out->valid_reads = s_rtw_valid_reads;
+    out->read_errors = s_rtw_read_errors;
     out->isr_count = s_rtw_isr_count;
     out->wake_count = s_rtw_wake_count;
     out->reject_count = s_rtw_reject_count;
@@ -655,6 +728,7 @@ static void temp_aod_end_cb(void *arg) {
 
 static void rtw_poll_cb(void *arg) {
     (void)arg;
+    s_rtw_timer_fires++;
     if (s_evt_task_handle) xTaskNotify(s_evt_task_handle, NOTIFY_RTW_POLL, eSetBits);
 }
 
@@ -742,17 +816,21 @@ static void arm_button_light_sleep_wakeup(void) {
             gpio_intr_enable(pins[i]);
         }
     }
+    s_armed_rtw_gpio = false;
     gpio_intr_disable(GYRO_INT_PIN);
     gpio_wakeup_disable(GYRO_INT_PIN);
-    if (dm_get_raise_to_wake_en()) {
+    const char *rtw_why = "ok";
+    rtw_eff_mode_t rtw_eff = rtw_resolve_effective_mode(&rtw_why);
+    if (rtw_eff == RTW_EFF_HW_INT && s_rtw_pin_verified && lsm6dso_is_healthy()) {
         lsm6dso_set_tilt_wake_enabled(true);
         lsm6dso_clear_wake_int_retry(3);
         gpio_sleep_sel_dis(GYRO_INT_PIN);
         if (gpio_get_level(GYRO_INT_PIN) == 0) {
             gpio_wakeup_enable(GYRO_INT_PIN, GPIO_INTR_HIGH_LEVEL);
             gpio_intr_enable(GYRO_INT_PIN);
+            s_armed_rtw_gpio = true;
         }
-    } else {
+    } else if (lsm6dso_is_healthy()) {
         lsm6dso_set_tilt_wake_enabled(false);
     }
     gpio_intr_disable(TOUCH_INT_PIN);
@@ -917,13 +995,24 @@ static void pwr_on_enter_off(void) {
         arm_button_light_sleep_wakeup();
     }
     diag_rtc_trace(14);
-    if (dm_get_raise_to_wake_en()) {
-        lsm6dso_set_gyro_enabled(true);
+    const char *rtw_why = "ok";
+    rtw_eff_mode_t rtw_eff = rtw_resolve_effective_mode(&rtw_why);
+    s_rtw_eff_mode = rtw_eff;
+    s_rtw_mode_reason = rtw_why;
+    s_rtw_stopped_on_err = false;
+    s_rtw_err_streak = 0;
+    if (rtw_eff == RTW_EFF_ORIG_GYRO_80MS) {
+        (void)lsm6dso_set_gyro_enabled(true);
         if (s_rtw_poll_timer) {
             esp_timer_start_periodic(s_rtw_poll_timer, (uint64_t)RTW_POLL_MS * 1000ULL);
         }
+    } else if (rtw_eff == RTW_EFF_ACCEL_250MS) {
+        (void)lsm6dso_set_gyro_enabled(false);
+        if (s_rtw_poll_timer) {
+            esp_timer_start_periodic(s_rtw_poll_timer, (uint64_t)RTW_ACCEL_POLL_MS * 1000ULL);
+        }
     } else {
-        lsm6dso_set_gyro_enabled(false);
+        (void)lsm6dso_set_gyro_enabled(false);
     }
     bool usb_hold = diag_usb_has_active_host();
     pwr_update_usb_lock(usb_hold, diag_usb_is_forced_off());
@@ -1186,7 +1275,9 @@ static void system_event_task(void *pvParameters) {
             } else if (!charging && s_chrg_60s_timer) {
                 esp_timer_stop(s_chrg_60s_timer);
             }
-            dm_set_battery((uint16_t)(s_last_volt * 1000.0f), s_last_soc, charging);
+            if (s_last_soc_valid) {
+                dm_set_battery((uint16_t)(s_last_volt * 1000.0f), s_last_soc, charging);
+            }
             diag_ram_log("CHRG_ISR chg=%d stat=%d crate=%.2f", charging ? 1 : 0,
                          gpio_get_level(CHRG_STAT_PIN), crate);
             if (pwr_state_get() != PWR_STATE_OFF) {
@@ -1218,6 +1309,9 @@ static void system_event_task(void *pvParameters) {
                 s_rtw_reject_count++;
                 s_rtw_last_reject = "not_off";
                 gpio_intr_enable(GYRO_INT_PIN);
+            } else if (s_rtw_eff_mode != RTW_EFF_HW_INT || !s_rtw_pin_verified) {
+                s_rtw_reject_count++;
+                s_rtw_last_reject = "int_disabled";
             } else if (!dm_get_raise_to_wake_en()) {
                 s_rtw_reject_count++;
                 s_rtw_last_reject = "rtw_disabled";
@@ -1383,9 +1477,25 @@ static void system_event_task(void *pvParameters) {
         }
 
         if (bits & NOTIFY_RTW_POLL) {
-            if (pwr_state_get() == PWR_STATE_OFF && dm_get_raise_to_wake_en()) {
+            s_rtw_svc_calls++;
+            rtw_eff_mode_t eff = s_rtw_eff_mode;
+            if (pwr_state_get() == PWR_STATE_OFF &&
+                (eff == RTW_EFF_ACCEL_250MS || eff == RTW_EFF_ORIG_GYRO_80MS) &&
+                !s_rtw_stopped_on_err) {
                 lsm6dso_data_t d;
-                if (lsm6dso_read(&d)) {
+                if (!lsm6dso_read(&d)) {
+                    s_rtw_read_errors++;
+                    if (++s_rtw_err_streak >= RTW_MAX_ERR_STREAK) {
+                        s_rtw_stopped_on_err = true;
+                        s_rtw_eff_mode = RTW_EFF_OFF;
+                        s_rtw_mode_reason = "i2c_err_stop";
+                        if (s_rtw_poll_timer) esp_timer_stop(s_rtw_poll_timer);
+                        (void)lsm6dso_set_gyro_enabled(false);
+                        diag_ram_log("RTW STOPPED after %u I2C read errors", (unsigned)s_rtw_err_streak);
+                    }
+                } else {
+                    s_rtw_valid_reads++;
+                    s_rtw_err_streak = 0;
                     int64_t now_ms = esp_timer_get_time() / 1000;
                     // Chip faces the wrist (flipped 180 deg): screen facing user -> accel_z_g is negative
                     float neg_z = -d.accel_z_g;
@@ -1426,16 +1536,23 @@ static void system_event_task(void *pvParameters) {
                             s_rtw_wrist_down_cnt = 0;
                         }
                     } else {
-                        if (!in_view || wrist_down) {
+                        if (eff == RTW_EFF_ACCEL_250MS) {
+                            /* Accel-only mode: require explicit wrist_down -> in_view transition (no gyro needed) */
+                            if (wrist_down) {
+                                s_rtw_armed = true;
+                                s_rtw_dwell_start_ms = 0;
+                            }
+                        } else if (!in_view || wrist_down) {
                             s_rtw_armed = true;
                             s_rtw_dwell_start_ms = 0;
                         }
-                        if (s_rtw_armed && gyro_twist_dps >= RTW_GYRO_MIN_DPS) {
+                        if (eff == RTW_EFF_ORIG_GYRO_80MS && s_rtw_armed && gyro_twist_dps >= RTW_GYRO_MIN_DPS) {
                             s_rtw_motion_ts_ms = now_ms;
                         }
 
                         bool cooldown_ok = (now_ms - s_rtw_last_fire_ms) >= RTW_COOLDOWN_MS;
-                        bool motion_ok   = (s_rtw_motion_ts_ms > 0) && ((now_ms - s_rtw_motion_ts_ms) <= RTW_MOTION_WINDOW_MS);
+                        bool motion_ok   = (eff == RTW_EFF_ACCEL_250MS) ? s_rtw_armed :
+                                           ((s_rtw_motion_ts_ms > 0) && ((now_ms - s_rtw_motion_ts_ms) <= RTW_MOTION_WINDOW_MS));
 
                         if (s_rtw_armed && in_view && cooldown_ok && motion_ok) {
                             if (s_rtw_dwell_start_ms == 0) {

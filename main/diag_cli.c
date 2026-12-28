@@ -780,8 +780,21 @@ static void process_command(char *line) {
     } else if (strcmp(line, "rtw pintest") == 0) {
         int hi = -1, lo = -1;
         bool ok = lsm6dso_test_int_pin(GPIO_NUM_15, &hi, &lo);
+        bool wired = (ok && hi == 0 && lo == 1);
+        power_set_rtw_pin_verified(wired);
         printf("[RTW PINTEST] ok=%d H_LACTIVE=0 -> GPIO15=%d | H_LACTIVE=1 -> GPIO15=%d | WIRED=%s\n",
-               ok ? 1 : 0, hi, lo, (ok && hi == 0 && lo == 1) ? "YES" : "NO");
+               ok ? 1 : 0, hi, lo, wired ? "YES" : "NO");
+        fflush(stdout);
+    } else if (strncmp(line, "rtw mode ", 9) == 0) {
+        if (power_set_rtw_mode_req(line + 9)) {
+            power_rtw_diag_t rd = {0};
+            power_get_rtw_diag(&rd);
+            printf("[RTW] req=%s eff=%s (%s)\n",
+                   power_rtw_mode_str(rd.req_mode), power_rtw_mode_str(rd.eff_mode),
+                   rd.mode_reason ? rd.mode_reason : "ok");
+        } else {
+            printf("[RTW] Usage: rtw mode <off|accel|orig|int>\n");
+        }
         fflush(stdout);
     } else if (strcmp(line, "rtw") == 0) {
         power_rtw_diag_t rd = {0};
@@ -790,10 +803,15 @@ static void process_command(char *line) {
         bool ok = lsm6dso_get_rtw_regs(&regs);
         lsm6dso_diag_t id;
         lsm6dso_get_diag(&id);
-        printf("[RTW] en=%d GPIO15=%d imu=%s(0x%02X) gyro_off_ok=%d(c2=0x%02X,%s) isr=%lu wake=%lu rej=%lu last_rej=%s last_az=%.2fg\n",
-               rd.rtw_enabled ? 1 : 0, rd.gpio15_lvl,
+        printf("[RTW] pref=%d req=%s eff=%s(%s) pin_ok=%d err_stop=%d GPIO15=%d imu=%s(0x%02X) gyro_off_ok=%d(c2=0x%02X,%s)\n",
+               rd.rtw_enabled ? 1 : 0, power_rtw_mode_str(rd.req_mode),
+               power_rtw_mode_str(rd.eff_mode), rd.mode_reason ? rd.mode_reason : "?",
+               rd.pin_verified ? 1 : 0, rd.stopped_on_err ? 1 : 0, rd.gpio15_lvl,
                lsm6dso_status_str(id.status), id.addr,
-               id.gyro_off_verified ? 1 : 0, id.last_off_ctrl2_g, esp_err_to_name(id.last_off_ctrl2_err),
+               id.gyro_off_verified ? 1 : 0, id.last_off_ctrl2_g, esp_err_to_name(id.last_off_ctrl2_err));
+        printf("  cnt: fires=%lu svc=%lu ok_rd=%lu err_rd=%lu isr=%lu wake=%lu rej=%lu last_rej=%s last_az=%.2fg\n",
+               (unsigned long)rd.timer_fires, (unsigned long)rd.svc_calls,
+               (unsigned long)rd.valid_reads, (unsigned long)rd.read_errors,
                (unsigned long)rd.isr_count, (unsigned long)rd.wake_count, (unsigned long)rd.reject_count,
                rd.last_reject_reason ? rd.last_reject_reason : "none", rd.last_az_g);
         if (ok) {
