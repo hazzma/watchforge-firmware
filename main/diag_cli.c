@@ -38,7 +38,8 @@ static size_t s_ram_log_len = 0;
 static portMUX_TYPE s_ram_log_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static volatile bool s_usb_forced_off = false;
-static volatile int64_t s_last_cli_rx_us = 0;
+static int64_t s_last_cli_rx_us = 0;
+static portMUX_TYPE s_cli_rx_mux = portMUX_INITIALIZER_UNLOCKED;
 #define CLI_HOST_IDLE_TIMEOUT_US (60000000LL)
 #define USB_BOOT_GRACE_US        (15000000LL)
 static TaskHandle_t s_cli_task_handle = NULL;
@@ -196,7 +197,9 @@ bool diag_usb_has_active_host(void) {
     if (!usb_serial_jtag_is_connected()) return false;
     int64_t now = esp_timer_get_time();
     if (now < USB_BOOT_GRACE_US) return true;
+    portENTER_CRITICAL(&s_cli_rx_mux);
     int64_t last_rx = s_last_cli_rx_us;
+    portEXIT_CRITICAL(&s_cli_rx_mux);
     return (last_rx > 0) && ((now - last_rx) < CLI_HOST_IDLE_TIMEOUT_US);
 }
 
@@ -207,6 +210,29 @@ static void cmd_pm(void) {
 #else
     printf("CONFIG_PM_ENABLE is disabled\n");
 #endif
+    pwr_lock_diag_t ld;
+    pwr_get_lock_diag(&ld);
+    printf("lock_diag: held_mask=0x%02lX err=%lu last_err=%s | acq/rel=[",
+           (unsigned long)ld.held_mask, (unsigned long)ld.err_count, esp_err_to_name(ld.last_err));
+    for (int i = 0; i < PWR_LOCK_COUNT; i++) {
+        printf("%s%lu/%lu", (i > 0) ? "," : "",
+               (unsigned long)ld.acq_count[i], (unsigned long)ld.rel_count[i]);
+    }
+    printf("]\n");
+    pwr_ls_summary_t fz, lv;
+    pwr_get_ls_summary(&fz, &lv);
+    if (fz.valid) {
+        double pct = (fz.wall_off_us > 0) ? ((double)fz.slept_us * 100.0 / (double)fz.wall_off_us) : 0.0;
+        printf("ls_frozen: wall=%.1fms slept=%.1fms (%.1f%%) exits=%lu max=%.2fms causes=[",
+               (double)fz.wall_off_us / 1000.0, (double)fz.slept_us / 1000.0, pct,
+               (unsigned long)fz.exit_count, (double)fz.max_sleep_us / 1000.0);
+        for (int i = 0; i < 16; i++) {
+            if (fz.wake_causes[i] > 0) printf(" c%d=%lu", i, (unsigned long)fz.wake_causes[i]);
+        }
+        printf(" ]\n");
+    } else {
+        printf("ls_frozen: (none yet)\n");
+    }
     printf("usb_forced_off=%d\n", s_usb_forced_off ? 1 : 0);
     printf("============================\n");
     fflush(stdout);
@@ -475,10 +501,14 @@ static void process_command(char *line) {
                (unsigned)steps, soc, esp_err_to_name(r));
         fflush(stdout);
     } else if (strcmp(line, "ble") == 0) {
-        bool conn = false; uint16_t itvl = 0, lat = 0, to = 0;
-        ble_manager_get_conn_info(&conn, &itvl, &lat, &to);
-        printf("[BLE] connected=%d itvl=%.2fms lat=%u timeout=%ums\n",
-               conn ? 1 : 0, itvl * 1.25f, lat, to * 10);
+        ble_diag_t bd;
+        ble_manager_get_diag(&bd);
+        printf("[BLE] en=%d connected=%d adv=%d(%s) itvl=%.2fms lat=%u timeout=%ums conn=%lu disc=%lu upd_fail=%lu last_upd=%d\n",
+               bd.enabled ? 1 : 0, bd.connected ? 1 : 0,
+               bd.advertising ? 1 : 0, bd.fast_adv ? "fast" : "slow",
+               bd.itvl_units * 1.25f, bd.latency, bd.sup_timeout_10ms * 10,
+               (unsigned long)bd.conn_count, (unsigned long)bd.disc_count,
+               (unsigned long)bd.upd_fail_count, bd.last_upd_status);
         fflush(stdout);
     } else if (strncmp(line, "timeout ", 8) == 0) {
         int sec = atoi(line + 8);
@@ -792,7 +822,10 @@ static void diag_cli_task(void *arg) {
         }
         int c;
         while ((c = fgetc(stdin)) != EOF) {
-            s_last_cli_rx_us = esp_timer_get_time();
+            int64_t rx_now = esp_timer_get_time();
+            portENTER_CRITICAL(&s_cli_rx_mux);
+            s_last_cli_rx_us = rx_now;
+            portEXIT_CRITICAL(&s_cli_rx_mux);
             if (!s_usb_forced_off && !pwr_lock_is_held(PWR_LOCK_USB)) {
                 pwr_update_usb_lock(usb_serial_jtag_is_connected(), false);
             }

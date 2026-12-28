@@ -34,6 +34,11 @@ static esp_timer_handle_t s_adv_slow_timer = NULL;
 static uint16_t s_neg_itvl = 0;
 static uint16_t s_neg_latency = 0;
 static uint16_t s_neg_sup_timeout = 0;
+static bool s_is_advertising = false;
+static uint32_t s_conn_count = 0;
+static uint32_t s_disc_count = 0;
+static uint32_t s_upd_fail_count = 0;
+static int s_last_upd_status = 0;
 
 static ble_time_sync_cb_t s_time_cb = NULL;
 static ble_notif_cb_t s_notif_cb = NULL;
@@ -390,8 +395,10 @@ static void ble_advertise_mode(bool fast) {
     rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER,
                            &adv_params, ble_gap_event, NULL);
     if (rc != 0) {
+        s_is_advertising = false;
         ESP_LOGE(TAG, "Failed to start advertising; rc=%d", rc);
     } else {
+        s_is_advertising = true;
         diag_ram_log("BLE ADV started (%s)", fast ? "100ms fast" : "1000-1500ms slow");
         if (fast && s_adv_slow_timer) {
             esp_timer_stop(s_adv_slow_timer);
@@ -424,6 +431,8 @@ static void ble_apply_conn_params(bool active) {
     }
     int rc = ble_gap_update_params(s_conn_handle, &params);
     if (rc != 0 && rc != BLE_HS_EALREADY) {
+        s_upd_fail_count++;
+        s_last_upd_status = rc;
         diag_ram_log("BLE update_params(%s) rc=%d", active ? "ACTIVE" : "OFF", rc);
     }
 }
@@ -433,6 +442,8 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0) {
                 s_conn_handle = event->connect.conn_handle;
+                s_is_advertising = false;
+                s_conn_count++;
                 struct ble_gap_conn_desc desc;
                 if (ble_gap_conn_find(s_conn_handle, &desc) == 0) {
                     s_neg_itvl = desc.conn_itvl;
@@ -451,6 +462,8 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
             return 0;
 
         case BLE_GAP_EVENT_CONN_UPDATE: {
+            s_last_upd_status = event->conn_update.status;
+            if (event->conn_update.status != 0) s_upd_fail_count++;
             struct ble_gap_conn_desc desc;
             if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
                 s_neg_itvl = desc.conn_itvl;
@@ -471,6 +484,7 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
             diag_ram_log("BLE DISC reason=%d", event->disconnect.reason);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_neg_itvl = s_neg_latency = s_neg_sup_timeout = 0;
+            s_disc_count++;
             ble_advertise();
             return 0;
 
@@ -599,6 +613,21 @@ void ble_manager_get_conn_info(bool *connected, uint16_t *itvl_units, uint16_t *
     if (itvl_units) *itvl_units = s_neg_itvl;
     if (latency) *latency = s_neg_latency;
     if (sup_timeout_10ms) *sup_timeout_10ms = s_neg_sup_timeout;
+}
+
+void ble_manager_get_diag(ble_diag_t *out) {
+    if (!out) return;
+    out->enabled = s_ble_enabled;
+    out->connected = (s_conn_handle != BLE_HS_CONN_HANDLE_NONE);
+    out->advertising = s_is_advertising && (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) && s_ble_enabled;
+    out->fast_adv = s_fast_adv;
+    out->itvl_units = s_neg_itvl;
+    out->latency = s_neg_latency;
+    out->sup_timeout_10ms = s_neg_sup_timeout;
+    out->conn_count = s_conn_count;
+    out->disc_count = s_disc_count;
+    out->upd_fail_count = s_upd_fail_count;
+    out->last_upd_status = s_last_upd_status;
 }
 
 bool ble_manager_is_connected(void) {

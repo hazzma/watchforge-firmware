@@ -33,6 +33,14 @@ static bool s_active_locks_held = false;
 
 static esp_pm_lock_handle_t s_temp_locks[PWR_LOCK_COUNT] = {0};
 static bool s_temp_held[PWR_LOCK_COUNT] = {0};
+static uint32_t s_lock_acq_cnt[PWR_LOCK_COUNT] = {0};
+static uint32_t s_lock_rel_cnt[PWR_LOCK_COUNT] = {0};
+static uint32_t s_lock_err_cnt = 0;
+static esp_err_t s_lock_last_err = ESP_OK;
+static portMUX_TYPE s_lock_mux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_ls_stat_mux = portMUX_INITIALIZER_UNLOCKED;
+static pwr_ls_summary_t s_ls_live = {0};
+static pwr_ls_summary_t s_ls_frozen = {0};
 static const char *s_temp_lock_names[PWR_LOCK_COUNT] = {
     "pwr_audio", "pwr_alarm", "pwr_wifi", "pwr_hr", "pwr_ble_sync", "pwr_usb", "pwr_dev_no_ls"
 };
@@ -297,24 +305,44 @@ void pwr_state_request_on(const char *reason) {
 }
 
 void pwr_lock_acquire(pwr_lock_id_t id) {
-    if (id < 0 || id >= PWR_LOCK_COUNT) return;
-    if (!s_temp_held[id] && s_temp_locks[id]) {
-        esp_pm_lock_acquire(s_temp_locks[id]);
-        s_temp_held[id] = true;
+    if (id < 0 || id >= PWR_LOCK_COUNT || !s_temp_locks[id]) return;
+    bool locked = (s_pwr_mutex && xSemaphoreTake(s_pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE);
+    if (!s_temp_held[id]) {
+        esp_err_t err = esp_pm_lock_acquire(s_temp_locks[id]);
+        if (err == ESP_OK) {
+            s_temp_held[id] = true;
+            s_lock_acq_cnt[id]++;
+        } else {
+            s_lock_err_cnt++;
+            s_lock_last_err = err;
+        }
     }
+    if (locked) xSemaphoreGive(s_pwr_mutex);
 }
 
 void pwr_lock_release(pwr_lock_id_t id) {
-    if (id < 0 || id >= PWR_LOCK_COUNT) return;
-    if (s_temp_held[id] && s_temp_locks[id]) {
-        esp_pm_lock_release(s_temp_locks[id]);
-        s_temp_held[id] = false;
+    if (id < 0 || id >= PWR_LOCK_COUNT || !s_temp_locks[id]) return;
+    bool locked = (s_pwr_mutex && xSemaphoreTake(s_pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE);
+    if (s_temp_held[id]) {
+        esp_err_t err = esp_pm_lock_release(s_temp_locks[id]);
+        if (err == ESP_OK) {
+            s_temp_held[id] = false;
+            s_lock_rel_cnt[id]++;
+        } else {
+            s_lock_err_cnt++;
+            s_lock_last_err = err;
+        }
     }
+    if (locked) xSemaphoreGive(s_pwr_mutex);
 }
 
 bool pwr_lock_is_held(pwr_lock_id_t id) {
     if (id < 0 || id >= PWR_LOCK_COUNT) return false;
-    return s_temp_held[id];
+    bool v = false;
+    bool locked = (s_pwr_mutex && xSemaphoreTake(s_pwr_mutex, pdMS_TO_TICKS(20)) == pdTRUE);
+    v = s_temp_held[id];
+    if (locked) xSemaphoreGive(s_pwr_mutex);
+    return v;
 }
 
 void pwr_update_usb_lock(bool usb_present, bool usb_forced_off) {
@@ -326,7 +354,9 @@ void pwr_update_usb_lock(bool usb_present, bool usb_forced_off) {
 }
 
 void pwr_set_light_sleep_allowed(bool allowed) {
+    portENTER_CRITICAL(&s_lock_mux);
     s_ls_allowed = allowed;
+    portEXIT_CRITICAL(&s_lock_mux);
     if (allowed) {
         pwr_lock_release(PWR_LOCK_DEV_NO_LS);
     } else {
@@ -335,7 +365,79 @@ void pwr_set_light_sleep_allowed(bool allowed) {
 }
 
 bool pwr_is_light_sleep_allowed(void) {
-    return s_ls_allowed;
+    portENTER_CRITICAL(&s_lock_mux);
+    bool v = s_ls_allowed;
+    portEXIT_CRITICAL(&s_lock_mux);
+    return v;
+}
+
+void pwr_ls_begin_off(void) {
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_ls_stat_mux);
+    memset(&s_ls_live, 0, sizeof(s_ls_live));
+    s_ls_live.valid = true;
+    s_ls_live.off_start_us = now;
+    portEXIT_CRITICAL(&s_ls_stat_mux);
+}
+
+void IRAM_ATTR pwr_ls_record_exit(int64_t sleep_time_us, uint32_t causes_mask) {
+    portENTER_CRITICAL_ISR(&s_ls_stat_mux);
+    if (s_ls_live.valid) {
+        s_ls_live.exit_count++;
+        if (sleep_time_us > 0) {
+            uint64_t su = (uint64_t)sleep_time_us;
+            s_ls_live.slept_us += su;
+            if (su > s_ls_live.max_sleep_us) s_ls_live.max_sleep_us = su;
+        }
+        if (causes_mask == 0) {
+            s_ls_live.wake_causes[0]++;
+        } else {
+            for (int i = 0; i < 16; i++) {
+                if (causes_mask & (1U << i)) s_ls_live.wake_causes[i]++;
+            }
+        }
+    }
+    portEXIT_CRITICAL_ISR(&s_ls_stat_mux);
+}
+
+void pwr_ls_freeze_off(void) {
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_ls_stat_mux);
+    if (s_ls_live.valid) {
+        if (now >= s_ls_live.off_start_us) {
+            s_ls_live.wall_off_us = (uint64_t)(now - s_ls_live.off_start_us);
+        }
+        s_ls_frozen = s_ls_live;
+        s_ls_live.valid = false;
+    }
+    portEXIT_CRITICAL(&s_ls_stat_mux);
+}
+
+void pwr_get_ls_summary(pwr_ls_summary_t *out_frozen, pwr_ls_summary_t *out_live) {
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_ls_stat_mux);
+    if (out_frozen) *out_frozen = s_ls_frozen;
+    if (out_live) {
+        *out_live = s_ls_live;
+        if (out_live->valid && now >= out_live->off_start_us) {
+            out_live->wall_off_us = (uint64_t)(now - out_live->off_start_us);
+        }
+    }
+    portEXIT_CRITICAL(&s_ls_stat_mux);
+}
+
+void pwr_get_lock_diag(pwr_lock_diag_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    bool locked = (s_pwr_mutex && xSemaphoreTake(s_pwr_mutex, pdMS_TO_TICKS(50)) == pdTRUE);
+    for (int i = 0; i < PWR_LOCK_COUNT; i++) {
+        if (s_temp_held[i]) out->held_mask |= (1U << i);
+        out->acq_count[i] = s_lock_acq_cnt[i];
+        out->rel_count[i] = s_lock_rel_cnt[i];
+    }
+    out->err_count = s_lock_err_cnt;
+    out->last_err = s_lock_last_err;
+    if (locked) xSemaphoreGive(s_pwr_mutex);
 }
 
 void pwr_set_screen_timeout_sec(uint16_t sec) {

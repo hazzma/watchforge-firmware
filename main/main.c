@@ -499,34 +499,39 @@ static void IRAM_ATTR btn_gpio_isr_handler(void *arg) {
     if (hpw) portYIELD_FROM_ISR();
 }
 
+static volatile bool s_armed_rtw_gpio = false;
+static volatile bool s_armed_touch_gpio = false;
+
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
 static esp_err_t IRAM_ATTR pm_light_sleep_exit_cb(int64_t sleep_time_us, void *arg) {
-    (void)sleep_time_us;
     (void)arg;
-    if (pwr_state_get() == PWR_STATE_OFF &&
-        (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_GPIO))) {
-        uint32_t m = 0;
-        if (gpio_get_level(BTN_5_PIN) == 0)  m |= (1U << BTN_5_PIN);
-        if (gpio_get_level(BTN_7_PIN) == 0)  m |= (1U << BTN_7_PIN);
-        if (gpio_get_level(BTN_16_PIN) == 0) m |= (1U << BTN_16_PIN);
-        BaseType_t hpw = pdFALSE;
-        if (m != 0) {
-            s_isr_btn_mask |= m;
-            if (s_evt_task_handle) {
-                xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits, &hpw);
+    uint32_t causes = esp_sleep_get_wakeup_causes();
+    if (pwr_state_get() == PWR_STATE_OFF) {
+        pwr_ls_record_exit(sleep_time_us, causes);
+        if (causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) {
+            uint32_t m = 0;
+            if (gpio_get_level(BTN_5_PIN) == 0)  m |= (1U << BTN_5_PIN);
+            if (gpio_get_level(BTN_7_PIN) == 0)  m |= (1U << BTN_7_PIN);
+            if (gpio_get_level(BTN_16_PIN) == 0) m |= (1U << BTN_16_PIN);
+            BaseType_t hpw = pdFALSE;
+            if (m != 0) {
+                s_isr_btn_mask |= m;
+                if (s_evt_task_handle) {
+                    xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_BTN_ISR, eSetBits, &hpw);
+                }
+            } else if (s_armed_touch_gpio && gpio_get_level(TOUCH_INT_PIN) == 0) {
+                gpio_ll_intr_disable(&GPIO, TOUCH_INT_PIN);
+                if (s_evt_task_handle) {
+                    xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_TOUCH_WAKE_ISR, eSetBits, &hpw);
+                }
+            } else if (s_armed_rtw_gpio && gpio_get_level(GYRO_INT_PIN) == 1) {
+                gpio_ll_intr_disable(&GPIO, GYRO_INT_PIN);
+                if (s_evt_task_handle) {
+                    xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_GYRO_ISR, eSetBits, &hpw);
+                }
             }
-        } else if (gpio_get_level(TOUCH_INT_PIN) == 0) {
-            gpio_ll_intr_disable(&GPIO, TOUCH_INT_PIN);
-            if (s_evt_task_handle) {
-                xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_TOUCH_WAKE_ISR, eSetBits, &hpw);
-            }
-        } else if (dm_get_raise_to_wake_en() && gpio_get_level(GYRO_INT_PIN) == 1) {
-            gpio_ll_intr_disable(&GPIO, GYRO_INT_PIN);
-            if (s_evt_task_handle) {
-                xTaskNotifyFromISR(s_evt_task_handle, NOTIFY_GYRO_ISR, eSetBits, &hpw);
-            }
+            (void)hpw; // Never yield from PM critical-section exit callback
         }
-        if (hpw) portYIELD_FROM_ISR();
     }
     return ESP_OK;
 }
@@ -733,8 +738,11 @@ static void arm_button_light_sleep_wakeup(void) {
         if (gpio_get_level(TOUCH_INT_PIN) == 1) {
             gpio_wakeup_enable(TOUCH_INT_PIN, GPIO_INTR_LOW_LEVEL);
         }
+        s_armed_touch_gpio = true;
         gpio_set_intr_type(TOUCH_INT_PIN, GPIO_INTR_NEGEDGE);
         gpio_intr_enable(TOUCH_INT_PIN);
+    } else {
+        s_armed_touch_gpio = false;
     }
     esp_sleep_enable_gpio_wakeup();
 }
@@ -747,6 +755,8 @@ static void disarm_button_light_sleep_wakeup(void) {
         gpio_set_intr_type(pins[i], GPIO_INTR_ANYEDGE);
         gpio_intr_enable(pins[i]);
     }
+    s_armed_rtw_gpio = false;
+    s_armed_touch_gpio = false;
     gpio_wakeup_disable(GYRO_INT_PIN);
     gpio_set_intr_type(GYRO_INT_PIN, GPIO_INTR_POSEDGE);
     gpio_intr_enable(GYRO_INT_PIN);
@@ -888,6 +898,7 @@ static void pwr_on_enter_off(void) {
     if (diag_usb_is_forced_off() || (!usb_hold && pwr_is_light_sleep_allowed())) {
         diag_cli_suspend();
     }
+    pwr_ls_begin_off();
     diag_rtc_trace(15);
 }
 
@@ -910,6 +921,7 @@ static void aod_transition_to_panel_off(const char *why) {
 }
 
 static void pwr_on_exit_off(const char *reason, uint8_t target_b) {
+    pwr_ls_freeze_off();
     s_last_wake_ms = esp_timer_get_time() / 1000;
     diag_rtc_trace(20);
     if (s_aod_min_timer) esp_timer_stop(s_aod_min_timer);

@@ -62,6 +62,30 @@ void pwr_update_usb_lock(bool usb_present, bool usb_forced_off);
 void pwr_set_light_sleep_allowed(bool allowed);
 bool pwr_is_light_sleep_allowed(void);
 
+typedef struct {
+    bool     valid;
+    int64_t  off_start_us;
+    uint64_t wall_off_us;
+    uint64_t slept_us;
+    uint64_t max_sleep_us;
+    uint32_t exit_count;
+    uint32_t wake_causes[16];
+} pwr_ls_summary_t;
+
+typedef struct {
+    uint32_t held_mask;
+    uint32_t acq_count[PWR_LOCK_COUNT];
+    uint32_t rel_count[PWR_LOCK_COUNT];
+    uint32_t err_count;
+    esp_err_t last_err;
+} pwr_lock_diag_t;
+
+void pwr_ls_begin_off(void);
+void pwr_ls_record_exit(int64_t sleep_time_us, uint32_t causes_mask);
+void pwr_ls_freeze_off(void);
+void pwr_get_ls_summary(pwr_ls_summary_t *out_frozen, pwr_ls_summary_t *out_live);
+void pwr_get_lock_diag(pwr_lock_diag_t *out);
+
 // Screen Keep-Awake sources (prevents auto-dim & auto-off during active tasks)
 typedef enum {
     PWR_KA_HEALTH_MEAS = (1U << 0),

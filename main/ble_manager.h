@@ -45,6 +45,21 @@ void ble_manager_set_pairing_mode(void);
 void ble_manager_set_screen_state(bool active);
 void ble_manager_get_conn_info(bool *connected, uint16_t *itvl_units, uint16_t *latency, uint16_t *sup_timeout_10ms);
 
+typedef struct {
+    bool     enabled;
+    bool     connected;
+    bool     advertising;
+    bool     fast_adv;
+    uint16_t itvl_units;
+    uint16_t latency;
+    uint16_t sup_timeout_10ms;
+    uint32_t conn_count;
+    uint32_t disc_count;
+    uint32_t upd_fail_count;
+    int      last_upd_status;
+} ble_diag_t;
+void ble_manager_get_diag(ble_diag_t *out);
+
 /**
  * @brief Check if phone companion app is currently connected
  */
