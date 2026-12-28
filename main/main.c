@@ -883,7 +883,9 @@ static void pwr_on_enter_off(void) {
     } else {
         lsm6dso_set_gyro_enabled(false);
     }
-    if (diag_usb_is_forced_off() || !usb_serial_jtag_is_connected()) {
+    bool usb_hold = diag_usb_has_active_host();
+    pwr_update_usb_lock(usb_hold, diag_usb_is_forced_off());
+    if (diag_usb_is_forced_off() || (!usb_hold && pwr_is_light_sleep_allowed())) {
         diag_cli_suspend();
     }
     diag_rtc_trace(15);
@@ -1134,7 +1136,7 @@ static void system_event_task(void *pvParameters) {
         if (bits & NOTIFY_CHRG_ISR) {
             float crate = 0.0f;
             bool charging = power_is_charging_eval(false, &crate);
-            pwr_update_usb_lock(usb_serial_jtag_is_connected() || charging, diag_usb_is_forced_off());
+            pwr_update_usb_lock(diag_usb_has_active_host(), diag_usb_is_forced_off());
             if (charging && s_chrg_60s_timer) {
                 esp_timer_start_periodic(s_chrg_60s_timer, 60000000ULL);
             } else if (!charging && s_chrg_60s_timer) {
@@ -1155,10 +1157,12 @@ static void system_event_task(void *pvParameters) {
         }
 
         if (bits & NOTIFY_CHRG_60S) {
+            pwr_update_usb_lock(diag_usb_has_active_host(), diag_usb_is_forced_off());
             read_battery_once(false);
         }
 
         if (bits & NOTIFY_BATT_30M_LOG) {
+            pwr_update_usb_lock(diag_usb_has_active_host(), diag_usb_is_forced_off());
             read_battery_once(true);
             save_rtc_nvs();
         }
@@ -1816,7 +1820,7 @@ void app_main(void) {
         .on_nvs_flush_before_off = flush_all_nvs_before_off,
     };
     pwr_state_init(&cbs);
-    pwr_update_usb_lock(usb_serial_jtag_is_connected(), diag_usb_is_forced_off());
+    pwr_update_usb_lock(diag_usb_has_active_host(), diag_usb_is_forced_off());
     app_clock_init();
 
     esp_timer_start_periodic(s_ui_sec_timer, 1000000ULL);

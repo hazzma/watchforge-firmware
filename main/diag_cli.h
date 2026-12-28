@@ -38,6 +38,7 @@ void diag_record_wakeup_causes(uint32_t causes_mask);
  */
 bool diag_usb_is_forced_off(void);
 void diag_usb_set_forced_off(bool off);
+bool diag_usb_has_active_host(void);
 
 /**
  * @brief RTC NOINIT breadcrumb trace surviving manual resets after sleep hangs.

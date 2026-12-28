@@ -38,6 +38,9 @@ static size_t s_ram_log_len = 0;
 static portMUX_TYPE s_ram_log_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static volatile bool s_usb_forced_off = false;
+static volatile int64_t s_last_cli_rx_us = 0;
+#define CLI_HOST_IDLE_TIMEOUT_US (60000000LL)
+#define USB_BOOT_GRACE_US        (15000000LL)
 static TaskHandle_t s_cli_task_handle = NULL;
 static SemaphoreHandle_t s_cli_wake_sem = NULL;
 static volatile bool s_cli_paused = false;
@@ -187,6 +190,14 @@ bool diag_usb_is_forced_off(void) {
 
 void diag_usb_set_forced_off(bool off) {
     s_usb_forced_off = off;
+}
+
+bool diag_usb_has_active_host(void) {
+    if (!usb_serial_jtag_is_connected()) return false;
+    int64_t now = esp_timer_get_time();
+    if (now < USB_BOOT_GRACE_US) return true;
+    int64_t last_rx = s_last_cli_rx_us;
+    return (last_rx > 0) && ((now - last_rx) < CLI_HOST_IDLE_TIMEOUT_US);
 }
 
 static void cmd_pm(void) {
@@ -413,9 +424,11 @@ static void process_command(char *line) {
         printf("[CLI] Light sleep DISABLED (pwr_dev_no_ls lock held)\n");
         fflush(stdout);
     } else if (strcmp(line, "ls status") == 0) {
-        printf("[LS] allowed=%d usb_connected=%d usb_forced_off=%d state=%s\n",
+        printf("[LS] allowed=%d usb_connected=%d host_active=%d pwr_usb=%d usb_forced_off=%d state=%s\n",
                pwr_is_light_sleep_allowed() ? 1 : 0,
                usb_serial_jtag_is_connected() ? 1 : 0,
+               diag_usb_has_active_host() ? 1 : 0,
+               pwr_lock_is_held(PWR_LOCK_USB) ? 1 : 0,
                s_usb_forced_off ? 1 : 0,
                pwr_state_str(pwr_state_get()));
         cmd_pm();
@@ -779,6 +792,10 @@ static void diag_cli_task(void *arg) {
         }
         int c;
         while ((c = fgetc(stdin)) != EOF) {
+            s_last_cli_rx_us = esp_timer_get_time();
+            if (!s_usb_forced_off && !pwr_lock_is_held(PWR_LOCK_USB)) {
+                pwr_update_usb_lock(usb_serial_jtag_is_connected(), false);
+            }
             if (c == '\n' || c == '\r') {
                 if (pos > 0) {
                     buf[pos] = '\0';
@@ -788,6 +805,12 @@ static void diag_cli_task(void *arg) {
             } else if (pos < sizeof(buf) - 1) {
                 buf[pos++] = (char)c;
             }
+        }
+        bool hold = diag_usb_has_active_host();
+        pwr_update_usb_lock(hold, s_usb_forced_off);
+        if (!hold && pwr_state_get() == PWR_STATE_OFF && pwr_is_light_sleep_allowed()) {
+            diag_cli_suspend();
+            continue;
         }
         vTaskDelay(pdMS_TO_TICKS(50));
     }
