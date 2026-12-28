@@ -76,6 +76,11 @@ bool wf_lc_blit_rgb565(const wf_launcher_cache_t *c,
                        uint16_t *dst_buf, int32_t dst_stride_px,
                        uint16_t bg_px);
 
+/* Draws crisp 4px live scrollbar overlay directly into a horizontal band buffer (byte-swapped RGB565). */
+void wf_lc_draw_scrollbar(uint16_t *band_buf, int32_t band_w, int32_t band_y, int32_t band_h,
+                          int32_t view_h, int32_t max_scroll_y, int32_t scroll_y,
+                          uint16_t track_px_swapped, uint16_t thumb_px_swapped);
+
 #ifdef __cplusplus
 }
 #endif

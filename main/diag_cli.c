@@ -892,7 +892,7 @@ static void process_command(char *line) {
         ui_wf_scroll_print_status();
     } else if (strncmp(line, "wflauncher ", 11) == 0) {
         if (!ui_wf_launcher_request(line + 11)) {
-            printf("[WFLAUNCHER] Invalid arg. Use: wflauncher <off|on|status|rebuild>\n");
+            printf("[WFLAUNCHER] Invalid arg. Use: wflauncher <off|on|direct|sweep|status|rebuild>\n");
             fflush(stdout);
         }
     } else if (strcmp(line, "wflauncher") == 0) {

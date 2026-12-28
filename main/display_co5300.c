@@ -186,6 +186,10 @@ static uint32_t s_last_progress_us = 0;
 static uint32_t s_last_submit_us = 0;
 static uint32_t s_ack_callbacks_total = 0;
 static uint32_t s_last_tx_done_us = 0;
+static uint32_t s_last_final_rid = 0;
+static uint32_t s_last_final_done_us = 0;
+static uint32_t s_last_final_dur_us = 0;
+static bool     s_last_final_valid = false;
 static uint32_t s_last_tx_dur_us = 0;
 static bool s_last_tx_valid = false;
 
@@ -245,6 +249,14 @@ bool display_get_last_tx_completion(uint32_t *out_done_us, uint32_t *out_dur_us)
     if (!s_last_tx_valid) return false;
     if (out_done_us) *out_done_us = s_last_tx_done_us;
     if (out_dur_us) *out_dur_us = s_last_tx_dur_us;
+    return true;
+}
+
+bool display_get_last_final_completion(uint32_t *out_rid, uint32_t *out_done_us, uint32_t *out_dur_us) {
+    if (!s_last_final_valid) return false;
+    if (out_rid) *out_rid = s_last_final_rid;
+    if (out_done_us) *out_done_us = s_last_final_done_us;
+    if (out_dur_us) *out_dur_us = s_last_final_dur_us;
     return true;
 }
 
@@ -368,6 +380,12 @@ bool display_reap_done(uint32_t timeout_ms) {
                     s_last_tx_done_us = tag->isr_done_us;
                     s_last_tx_dur_us = tag->dma_dur_us;
                     s_last_tx_valid = (tag->isr_done_us != 0);
+                    if (tag->is_last_band && tag->isr_done_us != 0) {
+                        s_last_final_rid = tag->refresh_id;
+                        s_last_final_done_us = tag->isr_done_us;
+                        s_last_final_dur_us = tag->dma_dur_us;
+                        s_last_final_valid = true;
+                    }
                 }
                 if (s_tx_result_cb) {
                     s_tx_result_cb(tag->refresh_id, tag->band_idx, tag->is_last_chunk, tag->is_last_band,

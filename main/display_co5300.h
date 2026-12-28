@@ -83,6 +83,7 @@ int  display_get_spi_freq_khz(void);
 bool display_wait_flush_done(void);
 bool display_is_tx_faulted(void);
 bool display_get_last_tx_completion(uint32_t *out_done_us, uint32_t *out_dur_us);
+bool display_get_last_final_completion(uint32_t *out_rid, uint32_t *out_done_us, uint32_t *out_dur_us);
 bool display_wait_te_smart(void);
 void display_fill_screen(uint16_t color);
 void display_set_brightness(uint8_t level);

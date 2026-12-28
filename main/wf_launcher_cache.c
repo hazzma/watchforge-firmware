@@ -234,3 +234,35 @@ bool wf_lc_blit_rgb565(const wf_launcher_cache_t *c,
     }
     return true;
 }
+
+void wf_lc_draw_scrollbar(uint16_t *band_buf, int32_t band_w, int32_t band_y, int32_t band_h,
+                          int32_t view_h, int32_t max_scroll_y, int32_t scroll_y,
+                          uint16_t track_px_swapped, uint16_t thumb_px_swapped) {
+    if (!band_buf || band_w < 12 || band_h <= 0 || view_h <= 0 || max_scroll_y <= 0) return;
+    int32_t sb_x = band_w - 8;
+    int32_t sb_w = 4;
+    int32_t track_y0 = 24;
+    int32_t track_h = view_h - 48;
+    if (track_h < 40) return;
+
+    int32_t total_h = view_h + max_scroll_y;
+    int32_t thumb_h = (track_h * view_h) / total_h;
+    if (thumb_h < 36) thumb_h = 36;
+    if (thumb_h > track_h) thumb_h = track_h;
+
+    int32_t clamped = scroll_y;
+    if (clamped < 0) clamped = 0;
+    if (clamped > max_scroll_y) clamped = max_scroll_y;
+    int32_t travel = track_h - thumb_h;
+    int32_t thumb_y0 = track_y0 + (travel * clamped) / max_scroll_y;
+    int32_t thumb_y1 = thumb_y0 + thumb_h;
+    int32_t track_y1 = track_y0 + track_h;
+
+    int32_t y0 = (band_y > track_y0) ? band_y : track_y0;
+    int32_t y1 = ((band_y + band_h) < track_y1) ? (band_y + band_h) : track_y1;
+    for (int32_t y = y0; y < y1; y++) {
+        uint16_t col = (y >= thumb_y0 && y < thumb_y1) ? thumb_px_swapped : track_px_swapped;
+        uint16_t *p = band_buf + (size_t)(y - band_y) * (size_t)band_w + (size_t)sb_x;
+        for (int32_t k = 0; k < sb_w; k++) p[k] = col;
+    }
+}

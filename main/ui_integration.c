@@ -8,6 +8,7 @@
 #include "wf_row_bright.h"
 #include "wf_scroll_guard.h"
 #include "wf_launcher_cache.h"
+#include "wf_launcher_direct.h"
 #include "touch_cst9217.h"
 #include "wifi_manager.h"
 #include "pwr_manager.h"
@@ -469,17 +470,32 @@ static volatile bool s_wfs_no_warm = false;
 static volatile bool s_wfs_req_diag = false;
 static volatile int  s_wf_scroll_req = -1;
 static wf_launcher_cache_t s_wf_lc;
-static volatile int  s_wf_lc_req = -1; /* 0=status, 1=off, 2=on, 3=rebuild */
-static bool          s_wf_lc_visual_applied = false;
-static uint32_t      s_wf_lc_content_rev = 1;
-static uint32_t      s_wf_lc_layout_rev = 1;
-static uint32_t      s_wf_lc_style_rev = 1;
-static uint32_t      s_wf_lc_theme_rev = 1;
+static wf_ld_t             s_wf_ld;
+static wf_sp_tracker_t     s_wf_lc_prof;
+static volatile int        s_wf_lc_req = -1; /* 0=status, 1=off, 2=on, 3=rebuild, 4=direct, 5=sweep */
+static volatile uint32_t   s_wf_lc_ack_seq = 0;
+static volatile uint32_t   s_wf_scr_ack_seq = 0;
+static wf_ld_mode_t        s_wf_lc_mode = WF_LD_MODE_OFF;
+static bool                s_wf_lc_visual_applied = false;
+static bool                s_wf_lc_pending_fallback = false;
+static bool                s_wf_lc_have_snap_spec = false;
+static wf_lc_spec_t        s_wf_lc_snap_spec;
+static uint32_t            s_wf_lc_content_rev = 1;
+static uint32_t            s_wf_lc_layout_rev = 1;
+static uint32_t            s_wf_lc_style_rev = 1;
+static uint32_t            s_wf_lc_theme_rev = 1;
+static int32_t             s_wf_lc_max_scroll_y = 452;
 
 static void wflauncher_apply_visual_mode(bool cached);
 static bool wflauncher_build_now(void);
 static void wflauncher_draw_main_cb(lv_event_t *e);
 static void wflauncher_delete_cb(lv_event_t *e);
+static bool wflauncher_render_direct_frame(int32_t scroll_y, uint32_t sample_ts_us, bool is_drag,
+                                           uint32_t *out_done_us, uint32_t *out_f2l_us,
+                                           uint32_t *out_te_us, uint32_t *out_ov_us, uint32_t *out_gap_us, bool *out_skip);
+static void wflauncher_run_sweep(void);
+static void wflauncher_cancel_direct(bool sync_lvgl);
+static const char *wflauncher_mode_name(wf_ld_mode_t m);
 
 #define WFS_SNAP_LOG_CAP 16
 typedef struct {
@@ -1847,10 +1863,20 @@ static void lvgl_display_task(void *pvParameters) {
             if (sreq == 1) {
                 memset(s_wf_scr_stat, 0, sizeof(s_wf_scr_stat));
                 s_wf_scr_ev_seq = 0;
-                printf("[WFSCROLL] Reset (nowarm=%d)\n", s_wfs_no_warm ? 1 : 0);
+                wf_sp_reset(&s_wf_lc_prof);
+                s_wf_scr_ack_seq++;
+                printf("[WFSCROLL] ack seq=%lu reset (nowarm=%d)\n",
+                       (unsigned long)s_wf_scr_ack_seq, s_wfs_no_warm ? 1 : 0);
                 fflush(stdout);
             } else {
                 wfs_scroll_print_ex(sreq == 2);
+            }
+        }
+        if (s_wf_lc_pending_fallback && !wfs_arb_is_busy(&s_wfs_arb)) {
+            s_wf_lc_pending_fallback = false;
+            if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                wflauncher_apply_visual_mode(false);
+                xSemaphoreGive(lvgl_mutex);
             }
         }
         if (s_wf_lc_req >= 0 && !wfs_arb_is_busy(&s_wfs_arb)) {
@@ -1858,35 +1884,40 @@ static void lvgl_display_task(void *pvParameters) {
             s_wf_lc_req = -1;
             if (lreq == 0) {
                 ui_wf_launcher_print_status();
+            } else if (lreq == 5) {
+                wflauncher_run_sweep();
             } else if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                if (wf_ld_is_active(&s_wf_ld)) {
+                    wflauncher_cancel_direct(true);
+                }
                 if (lreq == 1) {
+                    s_wf_lc_mode = WF_LD_MODE_OFF;
                     wf_lc_set_enabled(&s_wf_lc, false);
                     wflauncher_apply_visual_mode(false);
-                    ui_wf_launcher_print_status();
                 } else if (lreq == 2) {
+                    s_wf_lc_mode = WF_LD_MODE_HOSTED;
                     wf_lc_set_enabled(&s_wf_lc, true);
-                    if (!s_wf_lc.ready) {
-                        (void)wflauncher_build_now();
-                    }
-                    if (s_wf_lc.ready) {
-                        wflauncher_apply_visual_mode(true);
-                    } else {
-                        wflauncher_apply_visual_mode(false);
-                    }
-                    ui_wf_launcher_print_status();
+                    if (!s_wf_lc.ready) (void)wflauncher_build_now();
+                    wflauncher_apply_visual_mode(s_wf_lc.ready);
+                } else if (lreq == 4) {
+                    s_wf_lc_mode = WF_LD_MODE_DIRECT;
+                    wf_lc_set_enabled(&s_wf_lc, true);
+                    wflauncher_apply_visual_mode(false); /* Direct mode keeps LVGL visuals intact when idle */
+                    if (!s_wf_lc.ready) (void)wflauncher_build_now();
+                    wf_ld_set_max_scroll(&s_wf_ld, s_wf_lc_max_scroll_y);
                 } else if (lreq == 3) {
                     wf_lc_invalidate(&s_wf_lc, "manual_rebuild");
                     (void)wflauncher_build_now();
-                    if (s_wf_lc.enabled && s_wf_lc.ready) {
-                        wflauncher_apply_visual_mode(true);
-                    } else {
-                        wflauncher_apply_visual_mode(false);
-                    }
-                    ui_wf_launcher_print_status();
+                    wflauncher_apply_visual_mode(s_wf_lc_mode == WF_LD_MODE_HOSTED && s_wf_lc.ready);
                 }
+                s_wf_lc_ack_seq++;
+                printf("[WFLAUNCHER] ack seq=%lu req=%s eff=%s\n",
+                       (unsigned long)s_wf_lc_ack_seq,
+                       wflauncher_mode_name(s_wf_lc_mode),
+                       wflauncher_mode_name((s_wf_lc_mode == WF_LD_MODE_OFF || !s_wf_lc.ready) ? WF_LD_MODE_OFF : s_wf_lc_mode));
+                ui_wf_launcher_print_status();
                 xSemaphoreGive(lvgl_mutex);
             } else {
-                /* Retry next loop iteration if mutex was busy */
                 s_wf_lc_req = lreq;
             }
         }
@@ -1923,6 +1954,68 @@ static void lvgl_display_task(void *pvParameters) {
                        wf_render_mode_name(s_wf_render_mode), wfs_caches_mask(),
                        s_wf_bright_cache_buf ? 1 : 0);
                 fflush(stdout);
+            }
+        }
+
+        if (s_wf_lc_mode == WF_LD_MODE_DIRECT && !wfs_arb_is_busy(&s_wfs_arb)) {
+            bool elig = (!s_display_sleeping && !s_home_pending && !s_call_popup_show &&
+                         !ui_apps_is_open() && ui_scr_main && lv_scr_act() == ui_scr_main &&
+                         wfs_active_tile() == WFS_TILE_LAUNCHER && s_wf_lc.ready && s_wf_lc.buf);
+            if (!elig) {
+                if (wf_ld_is_active(&s_wf_ld)) {
+                    wflauncher_cancel_direct(true);
+                }
+            } else {
+                uint16_t tx = 0, ty = 0;
+                uint32_t ts_us = 0;
+                bool pressed = touch_read_ts(&tx, &ty, &ts_us);
+                uint32_t now_us = (uint32_t)esp_timer_get_time();
+                int32_t lv_sy = ui_tile_launcher_obj ? (int32_t)lv_obj_get_scroll_y(ui_tile_launcher_obj) : 0;
+                int32_t target_y = lv_sy;
+                wf_ld_action_t act = wf_ld_touch(&s_wf_ld, pressed, (int32_t)tx, (int32_t)ty, lv_sy, ts_us ? ts_us : now_us, &target_y);
+                if (act == WF_LD_ACT_NONE && s_wf_ld.state == WF_LD_COASTING) {
+                    act = wf_ld_step(&s_wf_ld, now_us, &target_y);
+                }
+                if (act == WF_LD_ACT_CLAIM_DRAG || act == WF_LD_ACT_STOP_COAST) {
+                    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                        if (s_touch_indev) lv_indev_reset(s_touch_indev, NULL);
+                        xSemaphoreGive(lvgl_mutex);
+                    }
+                    wf_sp_break_pair(&s_wf_lc_prof);
+                    uint32_t done_us = 0, f2l = 0, te_us = 0, ov_us = 0, gap_us = 0;
+                    bool skip = false;
+                    if (wflauncher_render_direct_frame(target_y, ts_us, true, &done_us, &f2l, &te_us, &ov_us, &gap_us, &skip)) {
+                        wf_sp_record(&s_wf_lc_prof, 1, target_y, done_us, ++s_wf_ld.frames, done_us != 0, true);
+                    }
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                    continue;
+                } else if (act == WF_LD_ACT_RENDER) {
+                    bool is_drag = (s_wf_ld.state == WF_LD_DRAGGING);
+                    uint32_t done_us = 0, f2l = 0, te_us = 0, ov_us = 0, gap_us = 0;
+                    bool skip = false;
+                    if (wflauncher_render_direct_frame(target_y, ts_us, is_drag, &done_us, &f2l, &te_us, &ov_us, &gap_us, &skip)) {
+                        wf_sp_record(&s_wf_lc_prof, 1, target_y, done_us, s_wf_ld.frames, done_us != 0, is_drag);
+                    }
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                    continue;
+                } else if (act == WF_LD_ACT_SETTLE_HANDOFF) {
+                    (void)display_wait_flush_done();
+                    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                        if (ui_tile_launcher_obj) {
+                            lv_obj_scroll_to_y(ui_tile_launcher_obj, (lv_coord_t)target_y, LV_ANIM_OFF);
+                            s_wfs_launcher_scroll_y = (lv_coord_t)target_y;
+                            wfs_mark_tile_dirty(WFS_TILE_LAUNCHER, "scroll");
+                            if (s_touch_indev) lv_indev_reset(s_touch_indev, NULL);
+                        }
+                        xSemaphoreGive(lvgl_mutex);
+                    }
+                    wf_sp_break_pair(&s_wf_lc_prof);
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                    continue;
+                } else if (wf_ld_is_active(&s_wf_ld)) {
+                    vTaskDelay(pdMS_TO_TICKS(2));
+                    continue;
+                }
             }
         }
 
@@ -2376,6 +2469,8 @@ void ui_integration_init(void) {
     wf_adapter_init_font_inter_med_28(&s_wf_font);
     wf_sg_init(&s_wf_sg);
     wf_lc_init(&s_wf_lc);
+    wf_ld_init(&s_wf_ld);
+    wf_sp_reset(&s_wf_lc_prof);
     if (ui_tile_widgets_obj) {
         lv_obj_add_event_cb(ui_tile_widgets_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_BEGIN, (void *)(uintptr_t)WFS_TILE_WIDGETS);
         lv_obj_add_event_cb(ui_tile_widgets_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL, (void *)(uintptr_t)WFS_TILE_WIDGETS);
@@ -3570,6 +3665,23 @@ static bool wflauncher_measure_spec(wf_lc_spec_t *out) {
     return true;
 }
 
+static const char *wflauncher_mode_name(wf_ld_mode_t m) {
+    switch (m) {
+        case WF_LD_MODE_OFF:    return "off";
+        case WF_LD_MODE_HOSTED: return "hosted";
+        case WF_LD_MODE_DIRECT: return "direct";
+        default:                return "?";
+    }
+}
+
+static inline uint16_t wf_rgb888_to_rgb565_swapped(uint32_t rgb) {
+    uint16_t r = (uint16_t)((rgb >> 19) & 0x1F);
+    uint16_t g = (uint16_t)((rgb >> 10) & 0x3F);
+    uint16_t b = (uint16_t)((rgb >> 3) & 0x1F);
+    uint16_t c = (uint16_t)((r << 11) | (g << 5) | b);
+    return (uint16_t)((c >> 8) | (c << 8));
+}
+
 static void wflauncher_apply_visual_mode(bool cached) {
     if (!ui_tile_launcher_obj) return;
     if (s_wf_lc_visual_applied == cached) return;
@@ -3579,12 +3691,12 @@ static void wflauncher_apply_visual_mode(bool cached) {
         if (!c) continue;
         if (lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE)) {
             if (cached) {
+                /* Zero grey fill overlay during drag/coast: keep cards fully transparent. */
                 lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
-                lv_obj_set_style_bg_color(c, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_PRESSED);
-                lv_obj_set_style_bg_opa(c, LV_OPA_30, LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_PRESSED);
                 lv_obj_set_style_border_width(c, 1, LV_PART_MAIN | LV_STATE_PRESSED);
                 lv_obj_set_style_border_color(c, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_PRESSED);
-                lv_obj_set_style_border_opa(c, LV_OPA_40, LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_set_style_border_opa(c, LV_OPA_20, LV_PART_MAIN | LV_STATE_PRESSED);
             } else {
                 lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
                 lv_obj_remove_local_style_prop(c, LV_STYLE_BG_COLOR, LV_PART_MAIN | LV_STATE_PRESSED);
@@ -3688,9 +3800,13 @@ static bool wflauncher_build_now(void) {
     uint32_t build_us = (uint32_t)esp_timer_get_time() - t0;
     bool ok = wf_lc_publish(&s_wf_lc, &spec, build_us);
     if (ok) {
-        printf("[WFLAUNCHER] built %ldx%ld (%zu B PSRAM) in %luus gen=%lu\n",
-               (long)spec.content_w, (long)spec.content_h, s_wf_lc.alloc_bytes,
-               (unsigned long)build_us, (unsigned long)s_wf_lc.generation);
+        s_wf_lc_snap_spec = spec;
+        s_wf_lc_have_snap_spec = true;
+        s_wf_lc_max_scroll_y = (spec.content_h > LCD_H) ? (spec.content_h - LCD_H) : 0;
+        wf_ld_set_max_scroll(&s_wf_ld, s_wf_lc_max_scroll_y);
+        printf("[WFLAUNCHER] built %ldx%ld max_y=%ld (%zu B PSRAM) in %luus gen=%lu\n",
+               (long)spec.content_w, (long)spec.content_h, (long)s_wf_lc_max_scroll_y,
+               s_wf_lc.alloc_bytes, (unsigned long)build_us, (unsigned long)s_wf_lc.generation);
         fflush(stdout);
     } else if (prev_visual) {
         wflauncher_apply_visual_mode(false);
@@ -3699,17 +3815,18 @@ static bool wflauncher_build_now(void) {
 }
 
 static void wflauncher_draw_main_cb(lv_event_t *e) {
-    if (!s_wf_lc.enabled) return;
+    /* Only intercept during hosted mode (direct mode draws via async DMA compositor). */
+    if (s_wf_lc_mode != WF_LD_MODE_HOSTED || !s_wf_lc.enabled) return;
     lv_obj_t *obj = lv_event_get_target(e);
     if (!obj || obj != ui_tile_launcher_obj) return;
     lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
     if (!draw_ctx || !draw_ctx->buf || !draw_ctx->buf_area || !draw_ctx->clip_area) return;
 
-    wf_lc_spec_t exp;
-    bool layout_ok = wflauncher_measure_spec(&exp);
+    /* O(1) pre-captured spec check — no child geometry scan or style mutations inside DRAW_MAIN! */
     bool route_ok = (lv_scr_act() == ui_scr_main);
-    if (!wf_lc_validate_for_draw(&s_wf_lc, &exp, route_ok, layout_ok)) {
-        if (s_wf_lc_visual_applied) wflauncher_apply_visual_mode(false);
+    bool layout_ok = s_wf_lc_have_snap_spec;
+    if (!wf_lc_validate_for_draw(&s_wf_lc, &s_wf_lc_snap_spec, route_ok, layout_ok)) {
+        if (s_wf_lc_visual_applied) s_wf_lc_pending_fallback = true;
         return;
     }
 
@@ -3732,27 +3849,205 @@ static void wflauncher_draw_main_cb(lv_event_t *e) {
                             0x0000U);
 }
 
+static void wflauncher_cancel_direct(bool sync_lvgl) {
+    int32_t final_y = wf_ld_cancel(&s_wf_ld);
+    (void)display_wait_flush_done();
+    wf_sp_break_pair(&s_wf_lc_prof);
+    if (sync_lvgl && ui_tile_launcher_obj && !ui_apps_is_open()) {
+        if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            lv_obj_scroll_to_y(ui_tile_launcher_obj, (lv_coord_t)final_y, LV_ANIM_OFF);
+            s_wfs_launcher_scroll_y = (lv_coord_t)final_y;
+            wfs_mark_tile_dirty(WFS_TILE_LAUNCHER, "scroll");
+            if (s_touch_indev) lv_indev_reset(s_touch_indev, NULL);
+            xSemaphoreGive(lvgl_mutex);
+        }
+    }
+}
+
+static bool wflauncher_render_direct_frame(int32_t scroll_y, uint32_t sample_ts_us, bool is_drag,
+                                           uint32_t *out_done_us, uint32_t *out_f2l_us,
+                                           uint32_t *out_te_us, uint32_t *out_ov_us, uint32_t *out_gap_us, bool *out_skip) {
+    (void)sample_ts_us;
+    (void)is_drag;
+    if (!s_wf_lc.buf || !s_wf_lc.ready || !buf1 || !buf2 || s_wfs_buf_lines <= 0) return false;
+    static uint32_t s_target_te_seq = 0;
+
+    s_lvgl_stage = 4;
+    if (!display_wait_flush_done()) return false;
+
+    s_lvgl_stage = 5;
+    uint32_t t_te0 = (uint32_t)esp_timer_get_time();
+    uint32_t cur_seq = 0, cur_ts = 0;
+    bool skipped = false;
+    if (display_wait_fresh_te(&cur_seq, &cur_ts, 22)) {
+        if (s_target_te_seq != 0 && (int32_t)(cur_seq - s_target_te_seq) > 0) skipped = true;
+        s_target_te_seq = cur_seq + 1U;
+    }
+    uint32_t te_wait_us = (uint32_t)esp_timer_get_time() - t_te0;
+
+    const int band_lines = s_wfs_buf_lines;
+    const int num_bands = (LCD_H + band_lines - 1) / band_lines;
+    const uint16_t track_px = wf_rgb888_to_rgb565_swapped(0x2C2C30U);
+    const uint16_t thumb_px = wf_rgb888_to_rgb565_swapped(0xFF4F00U);
+
+    uint32_t f_start = 0, prev_sub_end = 0, prev_spi_done = 0, sum_ov = 0, worst_gap = 0;
+    for (int b = 0; b < num_bands; b++) {
+        int buf_id = b & 1;
+        uint16_t *dst = (uint16_t *)(buf_id == 0 ? buf1 : buf2);
+        s_lvgl_stage = 6;
+        while (display_buf_get_state(buf_id) == DISP_BUF_QUEUED) {
+            if (!display_wait_flush_done()) return false;
+        }
+        s_lvgl_stage = 7;
+        uint32_t t_c0 = (uint32_t)esp_timer_get_time();
+        int y = b * band_lines;
+        int rows = (y + band_lines <= LCD_H) ? band_lines : (LCD_H - y);
+        (void)wf_lc_blit_rgb565(&s_wf_lc, scroll_y,
+                                0, y, LCD_W - 1, y + rows - 1,
+                                0, y, LCD_W - 1, y + rows - 1,
+                                dst, LCD_W, 0x0000U);
+        wf_lc_draw_scrollbar(dst, LCD_W, y, rows, LCD_H, s_wf_lc_max_scroll_y, scroll_y, track_px, thumb_px);
+        uint32_t t_c1 = (uint32_t)esp_timer_get_time();
+
+        if (b > 0) {
+            s_lvgl_stage = 8;
+            if (!display_wait_flush_done()) return false;
+            uint32_t done_us = 0, dur_us = 0;
+            if (display_get_last_tx_completion(&done_us, &dur_us)) {
+                prev_spi_done = done_us;
+                uint32_t ov_s = ((int32_t)(t_c0 - prev_sub_end) > 0) ? t_c0 : prev_sub_end;
+                uint32_t ov_e = ((int32_t)(t_c1 - prev_spi_done) < 0) ? t_c1 : prev_spi_done;
+                if ((int32_t)(ov_e - ov_s) > 0) sum_ov += (ov_e - ov_s);
+            }
+        }
+        s_lvgl_stage = 9;
+        uint32_t t_tx = (uint32_t)esp_timer_get_time();
+        if (b == 0) f_start = t_tx;
+        else if (prev_spi_done > 0 && (int32_t)(t_tx - prev_spi_done) >= 0) {
+            uint32_t gap = t_tx - prev_spi_done;
+            if (gap > worst_gap) worst_gap = gap;
+        }
+        if (!display_draw_bitmap_async_tagged(0, (int16_t)y, dst, LCD_W, (int16_t)rows,
+                                              WF_NON_LVGL_RID, (uint16_t)b, (b == num_bands - 1))) {
+            return false;
+        }
+        prev_sub_end = (uint32_t)esp_timer_get_time();
+    }
+
+    s_lvgl_stage = 10;
+    if (!display_wait_flush_done()) return false;
+    uint32_t fin_rid = 0, fin_done = 0, fin_dur = 0;
+    uint32_t f_done = (uint32_t)esp_timer_get_time();
+    if (display_get_last_final_completion(&fin_rid, &fin_done, &fin_dur) && fin_done > 0) {
+        f_done = fin_done;
+    }
+    if (out_done_us) *out_done_us = f_done;
+    if (out_f2l_us) *out_f2l_us = (f_start > 0 && (int32_t)(f_done - f_start) >= 0) ? (f_done - f_start) : 0;
+    if (out_te_us) *out_te_us = te_wait_us;
+    if (out_ov_us) *out_ov_us = sum_ov;
+    if (out_gap_us) *out_gap_us = worst_gap;
+    if (out_skip) *out_skip = skipped;
+    s_wf_lc.hit_count++;
+    return true;
+}
+
+static void wflauncher_run_sweep(void) {
+    if (!ui_tile_launcher_obj) return;
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
+        printf("[WFLAUNCHER] sweep skipped: mutex busy\n");
+        fflush(stdout);
+        return;
+    }
+    if (!s_wf_lc.ready) (void)wflauncher_build_now();
+    xSemaphoreGive(lvgl_mutex);
+    if (!s_wf_lc.ready || !s_wf_lc.buf) {
+        printf("[WFLAUNCHER] sweep skipped: cache not ready (%s)\n", s_wf_lc.last_reason ? s_wf_lc.last_reason : "?");
+        fflush(stdout);
+        return;
+    }
+
+    const int32_t max_y = s_wf_lc_max_scroll_y;
+    const int32_t step = 8;
+    uint32_t frames = 0, skips = 0, sum_f2l = 0, max_f2l = 0, sum_te = 0, sum_ov = 0, max_gap = 0;
+    uint32_t prev_done = 0, max_inter = 0, sum_inter = 0, inter_n = 0, gt25 = 0;
+    uint32_t t0_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    wf_sp_tracker_t swp;
+    wf_sp_reset(&swp);
+
+    for (int dir = 0; dir < 2; dir++) {
+        int32_t y = (dir == 0) ? 0 : max_y;
+        while ((dir == 0 && y <= max_y) || (dir == 1 && y >= 0)) {
+            uint32_t done_us = 0, f2l = 0, te_us = 0, ov_us = 0, gap_us = 0;
+            bool skip = false;
+            if (!wflauncher_render_direct_frame(y, 0, true, &done_us, &f2l, &te_us, &ov_us, &gap_us, &skip)) break;
+            frames++;
+            if (skip) skips++;
+            sum_f2l += f2l; if (f2l > max_f2l) max_f2l = f2l;
+            sum_te += te_us; sum_ov += ov_us;
+            if (gap_us > max_gap) max_gap = gap_us;
+            if (prev_done > 0) {
+                uint32_t inter = (uint32_t)(done_us - prev_done);
+                sum_inter += inter; inter_n++;
+                if (inter > max_inter) max_inter = inter;
+                if (inter > 25000U) gt25++;
+            }
+            prev_done = done_us;
+            wf_sp_record(&swp, 1, y, done_us, frames, done_us != 0, true);
+            y += (dir == 0) ? step : -step;
+        }
+    }
+    uint32_t dur_ms = (uint32_t)(esp_timer_get_time() / 1000ULL) - t0_ms;
+    printf("[WFLAUNCHER SWEEP] n=%lu max_y=%ld dur=%lums fps=%.1f inter=%lu/%lu/%luus f2l=%lu/%luus >25ms=%lu skip=%lu te=%luus ov=%luus gap_max=%luus fault=%lu\n",
+           (unsigned long)frames, (long)max_y, (unsigned long)dur_ms,
+           (dur_ms > 0) ? (frames * 1000.0f / (float)dur_ms) : 0.0f,
+           (unsigned long)wf_sp_pct_us(&swp.drag, 50),
+           (unsigned long)wf_sp_pct_us(&swp.drag, 95),
+           (unsigned long)max_inter,
+           (unsigned long)(frames ? sum_f2l / frames : 0), (unsigned long)max_f2l,
+           (unsigned long)gt25, (unsigned long)skips,
+           (unsigned long)(frames ? sum_te / frames : 0),
+           (unsigned long)(frames ? sum_ov / frames : 0),
+           (unsigned long)max_gap,
+           (unsigned long)display_get_tx_fault_count());
+    fflush(stdout);
+    /* Restore clean LVGL view at y=0 without leaving a stale offset */
+    if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        lv_obj_scroll_to_y(ui_tile_launcher_obj, 0, LV_ANIM_OFF);
+        s_wfs_launcher_scroll_y = 0;
+        lv_obj_invalidate(ui_tile_launcher_obj);
+        xSemaphoreGive(lvgl_mutex);
+    }
+}
+
 static void wflauncher_delete_cb(lv_event_t *e) {
     (void)e;
     s_wf_lc_visual_applied = false;
+    s_wf_lc_have_snap_spec = false;
+    (void)wf_ld_cancel(&s_wf_ld);
     wf_lc_free(&s_wf_lc, wflauncher_psram_free, NULL);
 }
 
 bool ui_wf_launcher_request(const char *cmd) {
     if (!cmd) return false;
-    if (strcmp(cmd, "status") == 0) { s_wf_lc_req = 0; return true; }
-    if (strcmp(cmd, "off") == 0)    { s_wf_lc_req = 1; return true; }
-    if (strcmp(cmd, "on") == 0)     { s_wf_lc_req = 2; return true; }
-    if (strcmp(cmd, "rebuild") == 0){ s_wf_lc_req = 3; return true; }
+    if (strcmp(cmd, "status") == 0)  { s_wf_lc_req = 0; return true; }
+    if (strcmp(cmd, "off") == 0)     { s_wf_lc_req = 1; return true; }
+    if (strcmp(cmd, "on") == 0)      { s_wf_lc_req = 2; return true; }
+    if (strcmp(cmd, "rebuild") == 0) { s_wf_lc_req = 3; return true; }
+    if (strcmp(cmd, "direct") == 0)  { s_wf_lc_req = 4; return true; }
+    if (strcmp(cmd, "sweep") == 0)   { s_wf_lc_req = 5; return true; }
     return false;
 }
 
 void ui_wf_launcher_print_status(void) {
-    printf("[WFLAUNCHER] en=%d ready=%d vis=%d size=%ldx%ld alloc=%zuB gen=%lu build=%luus builds=%lu hits=%lu fb=%lu reason=%s psram_free=%zu\n",
-           s_wf_lc.enabled ? 1 : 0,
+    wf_ld_mode_t eff = (s_wf_lc_mode == WF_LD_MODE_OFF || !s_wf_lc.ready) ? WF_LD_MODE_OFF : s_wf_lc_mode;
+    printf("[WFLAUNCHER] mode=%s eff=%s ack_seq=%lu ready=%d vis=%d size=%ldx%ld max_y=%ld alloc=%zuB gen=%lu build=%luus builds=%lu hits=%lu fb=%lu reason=%s psram_free=%zu\n",
+           wflauncher_mode_name(s_wf_lc_mode),
+           wflauncher_mode_name(eff),
+           (unsigned long)s_wf_lc_ack_seq,
            s_wf_lc.ready ? 1 : 0,
            s_wf_lc_visual_applied ? 1 : 0,
            (long)s_wf_lc.spec.content_w, (long)s_wf_lc.spec.content_h,
+           (long)s_wf_lc_max_scroll_y,
            s_wf_lc.alloc_bytes,
            (unsigned long)s_wf_lc.generation,
            (unsigned long)s_wf_lc.build_us,
@@ -3761,6 +4056,21 @@ void ui_wf_launcher_print_status(void) {
            (unsigned long)s_wf_lc.fallback_count,
            s_wf_lc.last_reason ? s_wf_lc.last_reason : "?",
            heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    printf("  direct: st=%d claims=%lu stops=%lu yh=%lu canc=%lu drag=%lu(%lu/%lu/%luus >25=%lu >250=%lu) coast=%lu(%lu/%lu/%luus >25=%lu >250=%lu) unch=%lu miss=%lu\n",
+           (int)s_wf_ld.state,
+           (unsigned long)s_wf_ld.claims, (unsigned long)s_wf_ld.coast_stops,
+           (unsigned long)s_wf_ld.yields_horiz, (unsigned long)s_wf_ld.cancels,
+           (unsigned long)s_wf_lc_prof.drag.count,
+           (unsigned long)wf_sp_pct_us(&s_wf_lc_prof.drag, 50),
+           (unsigned long)wf_sp_pct_us(&s_wf_lc_prof.drag, 95),
+           (unsigned long)s_wf_lc_prof.drag.max_us,
+           (unsigned long)s_wf_lc_prof.drag.gt_25ms, (unsigned long)s_wf_lc_prof.drag.gt_250ms,
+           (unsigned long)s_wf_lc_prof.coast.count,
+           (unsigned long)wf_sp_pct_us(&s_wf_lc_prof.coast, 50),
+           (unsigned long)wf_sp_pct_us(&s_wf_lc_prof.coast, 95),
+           (unsigned long)s_wf_lc_prof.coast.max_us,
+           (unsigned long)s_wf_lc_prof.coast.gt_25ms, (unsigned long)s_wf_lc_prof.coast.gt_250ms,
+           (unsigned long)s_wf_lc_prof.unchanged_cnt, (unsigned long)s_wf_lc_prof.missing_cnt);
     fflush(stdout);
 }
 
