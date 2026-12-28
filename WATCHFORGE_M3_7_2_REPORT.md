@@ -126,3 +126,41 @@ rtctrace: [18] stage=25 @ 296031 ms -> [19] stage=249 @ 329909 ms
    cd "c:\Users\hanse\Documents\PlatformIO\Projects\ESP32s3_ESPIDF_Amoled_v1"
    git push origin feat/watchforge-native-graphics
    ```
+
+---
+
+## 7. Battery Drain & Light Sleep Audit (Follow-Up, 2026-12-28)
+
+### User Complaint
+Even after turning Light Sleep back ON from the watch UI (`DEV MODE (NO LS)` = OFF), battery drain is drastically worse than earlier firmware revisions ("tadinya ga se gitunya").
+
+### Verified Findings
+1. **UI Toggle (`DEV MODE (NO LS)`) Works Correctly:**
+   - `main/ui/ui_apps.c:1866-1899` (`sys_dev_mode_cb`): Switch OFF → `dm_set_dev_mode_en(false)` + `pwr_set_light_sleep_allowed(true)` → releases `pwr_dev_no_ls`.
+   - Live `COM24` proof: `[LS] allowed=1`, `pwr_dev_no_ls Active=0 Total_count=0 Time=0 us (0%)`.
+2. **Primary Battery Drain Cause When Unplugged — `RTW` Software Polling (`80 ms`) + Active Gyro (`26 Hz`):**
+   - Full grep across `main/*.c` confirmed `s_rtw_poll_timer` is the **only** frequent periodic timer running during `PWR_STATE_OFF` (`s_ui_sec_timer`, `s_tick_timer`, `s_lvgl_wdt_timer`, and `touch_task` are all stopped/parked; only `s_batt_30m_timer` (30 min) and `s_chrg_60s_timer` (60s when charging) remain).
+   - Previously, RTW was hardware interrupt-driven (`GYRO_INT_PIN` = GPIO 15) with gyro powered OFF during sleep. Because the LSM6DSO `INT` pad currently has a pending reflow issue, `main/main.c:878-882` enables the gyroscope (`0x24` = 26 Hz ODR, ±500 dps) continuously and runs `esp_timer_start_periodic(s_rtw_poll_timer, 80000ULL)` (12.5 Hz wakeup = 45,000 wakeups/hr!) whenever `RTW=1`.
+   - Live `COM24` evidence:
+     - Active/DIM dump (`13.7s` uptime): `I2C0 = 3,734` locks (normal `touch_task` 200 Hz while screen ON).
+     - `76.7s` dump (`~60s` in `state=OFF`): `I2C0 = 4,548` locks → **~814 `I2C0` locks during `60s` sleep** (matches `60s / 80ms = 750` RTW wakeups + retries).
+     - `rtw` also returned: `[RTW] en=1 GPIO15=0 isr=0 wake=0 rej=0 last_rej=none last_az=0.00g` and `[RTW REGS] I2C read failed`.
+3. **Hardened `pwr_usb` Lock (Committed & Flashed: `06bbf65`):**
+   - Previous bugs: `NOTIFY_CHRG_ISR` (`main.c:1137`) passed `usb_serial_jtag_is_connected() || charging` (wall chargers/powerbanks held `NO_LIGHT_SLEEP`), and `pwr_update_usb_lock()` was only called at boot & `CHRG_ISR` (risk of staying latched if unplugged without a `CHRG_ISR` edge or when connected idle to a PC).
+   - Fix (`06bbf65`, `main/diag_cli.h`, `main/diag_cli.c`, `main/main.c`, RAM `60,512 B`, Flash `2,935,163 B`):
+     - Dropped `|| charging` so dumb chargers never block Light Sleep.
+     - Added `diag_usb_has_active_host()`: holds `pwr_usb` only when `usb_serial_jtag_is_connected()` **AND** (`uptime < 15s` boot grace **OR** CLI RX received within last `60s`).
+     - Re-evaluates `pwr_update_usb_lock()` in `pwr_on_enter_off()`, `NOTIFY_CHRG_60S`, `NOTIFY_BATT_30M_LOG`, and `diag_cli_task()` idle loop; suspends `diag_cli_task` when `!hold && state==OFF && pwr_is_light_sleep_allowed()`.
+     - Added `host_active` and `pwr_usb` flags to `ls status`.
+   - Verified live on `COM24` right after flash (`13.7s` boot grace): `[LS] allowed=1 usb_connected=1 host_active=1 pwr_usb=1 usb_forced_off=0 state=DIM`.
+4. **Additional Anomalies Observed on `COM24` (Needs Inspection):**
+   - **MAX17048 Fuel Gauge Mismatch:** `chg` reported `VBAT=3.766V SOC=0.14% CRATE=2.91%/hr is_charging=1` (`CHRG_STAT=1`), while `data` reported `3389 mV (0.01%) chrg=0`. Because `SOC < 15%`, AOD was automatically disabled — confirming AOD is **not** the drain source in that run.
+   - **Active-Screen Overhead:** While screen is ON, `ui_update_time()` triggers a `47–48 ms` full `HOME` snapshot every second (`CPU_MAX 240M = 38%` in the `76.7s` dump).
+
+### Open Questions for Independent Battery Review
+1. What is the safest low-power RTW fallback before the LSM6DSO `INT` (GPIO 15) pad is reflowed (e.g., `200–250 ms` accel-only polling with gyro OFF in sleep + auto-backoff on repeated I2C failures, or disabling RTW until `rtw pintest` passes)?
+2. Why did `MAX17048` report `SOC=0.14%` at `3.766V` and `3389 mV (0.01%)` in `data`, and why did `lsm6dso_get_rtw_regs()` return `I2C read failed`?
+3. Verify `light_sleep_counts > 0` and real unplugged current draw after `06bbf65` with `RTW=0` vs `RTW=1`, and once `host_active` times out past `60s` while connected to a PC.
+4. Check `pwr_manager.c` / NimBLE connection interval (`200 ms` lat `4` vs `40 ms` lat `0`) and any other `ESP_PM_NO_LIGHT_SLEEP` holders during real overnight sleep.
+
+*(Note: `06bbf65` is currently local on `feat/watchforge-native-graphics`, `ahead 6` of `origin/feat/watchforge-native-graphics` until pushed from user PowerShell.)*
