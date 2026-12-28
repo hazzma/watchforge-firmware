@@ -67,7 +67,7 @@ static volatile uint8_t s_lvgl_stage = 0, s_wdt_band_idx = 0;
 static volatile int16_t s_wdt_disp_px = 0;
 static esp_timer_handle_t s_lvgl_wdt_timer = NULL;
 
-#define WF_WDT_PM_MAGIC 0x57464843UL
+#define WF_WDT_PM_MAGIC 0x57464844UL
 #define WF_LVGL_FREEZE_TIMEOUT_MS 10000
 typedef struct {
     uint32_t magic;
@@ -79,6 +79,9 @@ typedef struct {
     uint8_t  target;
     uint8_t  lvgl_stage;
     uint8_t  spi_stage;
+    uint8_t  spi_opcode;
+    uint8_t  spi_chunk;
+    int32_t  spi_ret;
     uint8_t  band_idx;
     int16_t  disp_px;
     display_tx_postmortem_t pm;
@@ -94,7 +97,9 @@ static void lvgl_wdt_cb(void *arg) {
     if (age_ms >= WF_LVGL_FREEZE_TIMEOUT_MS) {
         display_tx_postmortem_t pm;
         display_get_tx_postmortem(&pm);
-        uint8_t sst = display_get_spi_stage();
+        uint8_t sst = display_get_spi_stage(), sop = 0, schk = 0;
+        int32_t sret = 0;
+        display_get_spi_debug(&sop, &schk, &sret);
         if (s_wdt_pm.magic != WF_WDT_PM_MAGIC) {
             memset(&s_wdt_pm, 0, sizeof(s_wdt_pm));
             s_wdt_pm.magic = WF_WDT_PM_MAGIC;
@@ -107,14 +112,18 @@ static void lvgl_wdt_cb(void *arg) {
         s_wdt_pm.target = s_wdt_arb_tgt;
         s_wdt_pm.lvgl_stage = s_lvgl_stage;
         s_wdt_pm.spi_stage = sst;
+        s_wdt_pm.spi_opcode = sop;
+        s_wdt_pm.spi_chunk = schk;
+        s_wdt_pm.spi_ret = sret;
         s_wdt_pm.band_idx = s_wdt_band_idx;
         s_wdt_pm.disp_px = s_wdt_disp_px;
         s_wdt_pm.pm = pm;
         diag_rtc_trace(249);
-        printf("[WDT] LVGL freeze (age=%lldms m=%u st=%u %u->%u l=%u s=%u b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu) -> reboot\n",
+        printf("[WDT] LVGL freeze (age=%lldms m=%u st=%u %u->%u l=%u s=%u op=0x%02X ch=%u ret=%ld b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu) -> reboot\n",
                (long long)age_ms, (unsigned)s_wdt_arb_mode, (unsigned)s_wdt_arb_state,
                (unsigned)s_wdt_arb_orig, (unsigned)s_wdt_arb_tgt,
-               (unsigned)s_lvgl_stage, (unsigned)sst, (unsigned)s_wdt_band_idx, (int)s_wdt_disp_px,
+               (unsigned)s_lvgl_stage, (unsigned)sst, (unsigned)sop, (unsigned)schk, (long)sret,
+               (unsigned)s_wdt_band_idx, (int)s_wdt_disp_px,
                (int)pm.last_owner, (unsigned long)pm.queued_chunks, (unsigned long)pm.returned_chunks,
                pm.in_flight_chunks, pm.lvgl_ack_pending ? 1 : 0, pm.tx_faulted ? 1 : 0,
                (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
@@ -2277,25 +2286,101 @@ void ui_event_back_to_home(lv_event_t * e) {
     }
 }
 
+static bool wfs_patch_home_area(const lv_area_t *area) {
+    if (!ui_tile_home_obj || !s_wfs_cache[WFS_TILE_HOME] || !s_wfs_cache_valid[WFS_TILE_HOME] || !s_wfs_patch_buf || !area) {
+        return false;
+    }
+    lv_area_t obj_area;
+    lv_obj_get_coords(ui_tile_home_obj, &obj_area);
+    lv_coord_t y1 = (lv_coord_t)(area->y1 - obj_area.y1);
+    lv_coord_t y2 = (lv_coord_t)(area->y2 - obj_area.y1);
+    if (y1 < 0) y1 = 0;
+    if (y2 >= LCD_H) y2 = LCD_H - 1;
+    if (y2 < y1 || (y2 - y1 + 1) > 52) return false;
+
+    int16_t row_h = (int16_t)(y2 - y1 + 1);
+    size_t row_bytes = (size_t)LCD_W * (size_t)row_h * sizeof(uint16_t);
+    lv_area_t patch_area = {
+        .x1 = obj_area.x1,
+        .y1 = (lv_coord_t)(obj_area.y1 + y1),
+        .x2 = (lv_coord_t)(obj_area.x1 + LCD_W - 1),
+        .y2 = (lv_coord_t)(obj_area.y1 + y2)
+    };
+    memset(s_wfs_patch_buf, 0x00, row_bytes);
+
+    lv_disp_t *obj_disp = lv_obj_get_disp(ui_tile_home_obj);
+    if (!obj_disp || !obj_disp->driver) return false;
+    lv_disp_drv_t drv;
+    lv_disp_drv_init(&drv);
+    drv.hor_res = lv_disp_get_hor_res(obj_disp);
+    drv.ver_res = lv_disp_get_ver_res(obj_disp);
+    lv_disp_drv_use_generic_set_px_cb(&drv, LV_IMG_CF_TRUE_COLOR);
+
+    lv_disp_t fake_disp;
+    memset(&fake_disp, 0, sizeof(fake_disp));
+    fake_disp.driver = &drv;
+
+    lv_draw_ctx_t *draw_ctx = lv_mem_alloc(obj_disp->driver->draw_ctx_size);
+    if (!draw_ctx) return false;
+    obj_disp->driver->draw_ctx_init(fake_disp.driver, draw_ctx);
+    fake_disp.driver->draw_ctx = draw_ctx;
+    draw_ctx->clip_area = &patch_area;
+    draw_ctx->buf_area = &patch_area;
+    draw_ctx->buf = (void *)s_wfs_patch_buf;
+    drv.draw_ctx = draw_ctx;
+
+    lv_disp_t *refr_ori = _lv_refr_get_disp_refreshing();
+    _lv_refr_set_disp_refreshing(&fake_disp);
+    lv_obj_redraw(draw_ctx, ui_tile_home_obj);
+    _lv_refr_set_disp_refreshing(refr_ori);
+
+    obj_disp->driver->draw_ctx_deinit(fake_disp.driver, draw_ctx);
+    lv_mem_free(draw_ctx);
+
+    memcpy(s_wfs_cache[WFS_TILE_HOME] + (size_t)y1 * LCD_W, s_wfs_patch_buf, row_bytes);
+    s_wfs_cache_gen[WFS_TILE_HOME]++;
+    s_wfs_cache_sync_us = (uint32_t)esp_timer_get_time();
+    return true;
+}
+
 void ui_update_time(uint8_t hour, uint8_t min, uint8_t sec, const char *date_str) {
     if (!lvgl_ready || s_display_sleeping) return;
     if (!ui_is_on_home()) return;
     if (!ui_lvgl_lock()) return;
 
-    static int s_last_h = -1, s_last_m = -1, s_last_s = -1;
+    static int s_last_h = -1, s_last_m = -1, s_last_s = -1, s_last_wf = -1;
     static char s_last_date[32] = "";
-    bool changed = (hour != s_last_h || min != s_last_m || sec != s_last_s);
+    uint8_t active_wf = ui_wf_get_active();
+    bool date_chg = false;
     if (date_str && strncmp(s_last_date, date_str, sizeof(s_last_date) - 1) != 0) {
         strncpy(s_last_date, date_str, sizeof(s_last_date) - 1);
         s_last_date[sizeof(s_last_date) - 1] = '\0';
-        changed = true;
+        date_chg = true;
     }
-    if (changed) {
+    bool full_chg = (hour != s_last_h || min != s_last_m || date_chg || active_wf != s_last_wf);
+    bool sec_chg  = (sec != s_last_s);
+
+    if (full_chg || (sec_chg && ui_wf_shows_seconds())) {
+        lv_area_t old_sec = {0}, new_sec = {0};
+        bool have_old = (!full_chg) && ui_wf_get_sec_bounds(&old_sec);
         s_last_h = hour;
         s_last_m = min;
         s_last_s = sec;
+        s_last_wf = active_wf;
         ui_wf_update_time(hour, min, sec, s_last_date);
-        wfs_mark_tile_dirty(WFS_TILE_HOME, "time");
+        if (full_chg) {
+            wfs_mark_tile_dirty(WFS_TILE_HOME, "time");
+        } else if (!wfs_arb_is_busy(&s_wfs_arb) && ui_wf_get_sec_bounds(&new_sec)) {
+            bool patched = true;
+            if (have_old) patched = wfs_patch_home_area(&old_sec) && patched;
+            patched = wfs_patch_home_area(&new_sec) && patched;
+            if (!patched) {
+                wfs_mark_tile_dirty(WFS_TILE_HOME, "sec");
+            }
+        }
+    } else if (sec_chg) {
+        /* Active watchface hides seconds: skip widget churn and full Home snapshot. */
+        s_last_s = sec;
     }
 
     ui_lvgl_unlock();
@@ -2372,12 +2457,20 @@ void ui_suspend_for_sleep(void) {
     if (s_lvgl_wdt_timer) {
         esp_timer_stop(s_lvgl_wdt_timer);
     }
-    for (int i = 0; i < 20 && !s_lvgl_parked; i++) {
+    bool parked = false;
+    for (int i = 0; i < 20; i++) {
+        if (s_lvgl_parked) { parked = true; break; }
         vTaskDelay(pdMS_TO_TICKS(5));
     }
+    if (!parked) {
+        ESP_LOGW(TAG, "ui_suspend_for_sleep: timed out waiting for lvgl_task park (l=%u s=%u)",
+                 (unsigned)s_lvgl_stage, (unsigned)display_get_spi_stage());
+    }
     if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        if (s_has_in_flight_slice) {
-            display_wait_flush_done();
+        if (s_has_in_flight_slice || display_has_lvgl_ack_pending()) {
+            if (!display_wait_flush_done()) {
+                ESP_LOGW(TAG, "ui_suspend_for_sleep: display drain failed");
+            }
             s_has_in_flight_slice = false;
         }
         xSemaphoreGive(lvgl_mutex);
@@ -3245,11 +3338,12 @@ void ui_wf_swipe_print_status(void) {
            (unsigned long)pm.last_submit_us, (unsigned long)pm.last_done_us,
            (unsigned)pm.cs_level, (unsigned long)pm.ack_callbacks);
     if (s_wdt_pm.magic == WF_WDT_PM_MAGIC && s_wdt_pm.count > 0) {
-        printf("  wdt_pm: count=%lu age=%lums m=%u st=%u %u->%u l=%u s=%u b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu\n",
+        printf("  wdt_pm: count=%lu age=%lums m=%u st=%u %u->%u l=%u s=%u op=0x%02X ch=%u ret=%ld b=%u px=%d owner=%d q=%lu r=%lu in=%d ack=%d fault=%d cs=%u cb=%lu\n",
                (unsigned long)s_wdt_pm.count, (unsigned long)s_wdt_pm.age_ms,
                (unsigned)s_wdt_pm.mode, (unsigned)s_wdt_pm.state,
                (unsigned)s_wdt_pm.origin, (unsigned)s_wdt_pm.target,
                (unsigned)s_wdt_pm.lvgl_stage, (unsigned)s_wdt_pm.spi_stage,
+               (unsigned)s_wdt_pm.spi_opcode, (unsigned)s_wdt_pm.spi_chunk, (long)s_wdt_pm.spi_ret,
                (unsigned)s_wdt_pm.band_idx, (int)s_wdt_pm.disp_px,
                (int)s_wdt_pm.pm.last_owner,
                (unsigned long)s_wdt_pm.pm.queued_chunks, (unsigned long)s_wdt_pm.pm.returned_chunks,

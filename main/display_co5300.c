@@ -14,7 +14,15 @@
 static const char *TAG = "CO5300";
 static volatile uint8_t s_cs_level = 1;
 static volatile uint8_t s_spi_stage = 0;
+static volatile uint8_t s_last_cmd_opcode = 0;
+static volatile uint8_t s_last_chunk_idx = 0;
+static volatile int32_t s_last_spi_ret = 0;
 uint8_t display_get_spi_stage(void) { return s_spi_stage; }
+void display_get_spi_debug(uint8_t *out_opcode, uint8_t *out_chunk, int32_t *out_ret) {
+    if (out_opcode) *out_opcode = s_last_cmd_opcode;
+    if (out_chunk) *out_chunk = s_last_chunk_idx;
+    if (out_ret) *out_ret = s_last_spi_ret;
+}
 #define CS_LOW()   do { s_cs_level = 0; gpio_set_level(LCD_CS_PIN, 0); } while (0)
 #define CS_HIGH()  do { s_cs_level = 1; gpio_set_level(LCD_CS_PIN, 1); } while (0)
 static spi_device_handle_t spi_dev = NULL;
@@ -384,6 +392,7 @@ bool display_wait_te(uint32_t timeout_ms) {
 
 
 static void write_cmd(uint8_t cmd) {
+    s_last_cmd_opcode = cmd;
     s_spi_stage = 2;
     CS_LOW();
     spi_transaction_ext_t t = {0};
@@ -391,12 +400,13 @@ static void write_cmd(uint8_t cmd) {
     t.base.cmd = 0x02;
     t.base.addr = ((uint32_t)cmd) << 8;
     t.base.length = 0;
-    spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
+    s_last_spi_ret = (int32_t)spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
     CS_HIGH();
     s_spi_stage = 0;
 }
 
 static void write_cmd_data8(uint8_t cmd, uint8_t data) {
+    s_last_cmd_opcode = cmd;
     s_spi_stage = 3;
     CS_LOW();
     spi_transaction_ext_t t = {0};
@@ -405,12 +415,13 @@ static void write_cmd_data8(uint8_t cmd, uint8_t data) {
     t.base.addr = ((uint32_t)cmd) << 8;
     t.base.tx_data[0] = data;
     t.base.length = 8;
-    spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
+    s_last_spi_ret = (int32_t)spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
     CS_HIGH();
     s_spi_stage = 0;
 }
 
 static void write_cmd_data16_data16(uint8_t cmd, uint16_t d1, uint16_t d2) {
+    s_last_cmd_opcode = cmd;
     s_spi_stage = 4;
     CS_LOW();
     spi_transaction_ext_t t = {0};
@@ -422,7 +433,7 @@ static void write_cmd_data16_data16(uint8_t cmd, uint16_t d1, uint16_t d2) {
     t.base.tx_data[2] = (uint8_t)(d2 >> 8);
     t.base.tx_data[3] = (uint8_t)(d2 & 0xFF);
     t.base.length = 32;
-    spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
+    s_last_spi_ret = (int32_t)spi_device_polling_transmit(spi_dev, (spi_transaction_t *)&t);
     CS_HIGH();
     s_spi_stage = 0;
 }
@@ -446,7 +457,11 @@ void display_apply_pending_brightness(void) {
 void display_sleep_enter(void) {
     if (!spi_dev || s_display_sleeping) return;
     s_display_sleeping = true;
-    display_wait_flush_done();
+    if (!display_wait_flush_done()) {
+        ESP_LOGW(TAG, "display_sleep_enter: drain failed (in_flight=%d), skipping panel sleep cmds", s_in_flight_chunks);
+        gpio_intr_disable(LCD_TE_PIN);
+        return;
+    }
     gpio_set_level(LCD_CS_PIN, 1);
     write_cmd_data8(0x51, 0x00); // Brightness 0 first
     write_cmd(0x28);             // Display OFF
@@ -461,7 +476,10 @@ void display_wake_prepare(void) {
     gpio_hold_dis(LCD_EN_PIN);
     gpio_set_level(LCD_EN_PIN, 1);
     gpio_hold_en(LCD_EN_PIN);
-    display_wait_flush_done();
+    if (!display_wait_flush_done()) {
+        ESP_LOGW(TAG, "display_wake_prepare: drain failed (in_flight=%d), aborting wake cmds", s_in_flight_chunks);
+        return;
+    }
     CS_HIGH();
     write_cmd(0x11); // Sleep OUT (CO5300 datasheet: 120ms)
     vTaskDelay(pdMS_TO_TICKS(120));
@@ -480,7 +498,10 @@ void display_wake_prepare(void) {
 void display_wake_display_on(uint8_t target_brightness) {
     if (!spi_dev) return;
     if (target_brightness < 25) target_brightness = 210;
-    display_wait_flush_done();
+    if (!display_wait_flush_done()) {
+        ESP_LOGW(TAG, "display_wake_display_on: drain failed (in_flight=%d), skipping 0x29", s_in_flight_chunks);
+        return;
+    }
     CS_HIGH();
     s_saved_brightness = target_brightness;
     s_pending_brightness = target_brightness;
@@ -713,7 +734,10 @@ bool display_draw_bitmap_async_tagged(int16_t x, int16_t y, const uint16_t *bitm
         tag->in_use = true;
         t->base.user = tag;
 
+        s_last_cmd_opcode = (chunk_idx == 0) ? 0x32 : 0x00;
+        s_last_chunk_idx = (uint8_t)chunk_idx;
         esp_err_t qerr = spi_device_queue_trans(spi_dev, (spi_transaction_t *)t, pdMS_TO_TICKS(50));
+        s_last_spi_ret = (int32_t)qerr;
         if (qerr != ESP_OK) {
             s_tx_fault_count++;
             s_last_fault_err = (int32_t)qerr;

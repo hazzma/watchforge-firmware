@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "data_model.h"
 #include <stdio.h>
+#include <string.h>
 #include <math.h>
 
 static lv_obj_t *s_wf_container = NULL;
@@ -380,29 +381,44 @@ void ui_wf_open_picker(void) {
     lv_scr_load_anim(s_picker_scr, LV_SCR_LOAD_ANIM_FADE_IN, 160, 0, false);
 }
 
+bool ui_wf_shows_seconds(void) {
+    if (s_active_wf == 6 && s_lbl_sec) return true;
+    if ((s_active_wf == 2 || s_active_wf == 3) && s_dot_sec) return true;
+    return false;
+}
+
+bool ui_wf_get_sec_bounds(lv_area_t *out) {
+    if (!out) return false;
+    lv_obj_t *obj = (s_active_wf == 6) ? s_lbl_sec : ((s_active_wf == 2 || s_active_wf == 3) ? s_dot_sec : NULL);
+    if (!obj) return false;
+    lv_obj_get_coords(obj, out);
+    return true;
+}
+
 void ui_wf_update_time(uint8_t h, uint8_t m, uint8_t s, const char *date_str) {
     char buf[16];
     if (s_lbl_hh) {
         snprintf(buf, sizeof(buf), "%02u", (unsigned)h);
-        lv_label_set_text(s_lbl_hh, buf);
+        if (strcmp(lv_label_get_text(s_lbl_hh), buf) != 0) lv_label_set_text(s_lbl_hh, buf);
     }
     if (s_lbl_mm) {
         snprintf(buf, sizeof(buf), "%02u", (unsigned)m);
-        lv_label_set_text(s_lbl_mm, buf);
+        if (strcmp(lv_label_get_text(s_lbl_mm), buf) != 0) lv_label_set_text(s_lbl_mm, buf);
     }
     if (s_lbl_ampm) {
-        lv_label_set_text(s_lbl_ampm, (h >= 12) ? "PM" : "AM");
+        const char *ap = (h >= 12) ? "PM" : "AM";
+        if (strcmp(lv_label_get_text(s_lbl_ampm), ap) != 0) lv_label_set_text(s_lbl_ampm, ap);
     }
     if (s_lbl_sec) {
         snprintf(buf, sizeof(buf), "%02u", (unsigned)s);
-        lv_label_set_text(s_lbl_sec, buf);
+        if (strcmp(lv_label_get_text(s_lbl_sec), buf) != 0) lv_label_set_text(s_lbl_sec, buf);
     }
     if (s_lbl_time) {
         snprintf(buf, sizeof(buf), "%02u:%02u", (unsigned)h, (unsigned)m);
-        lv_label_set_text(s_lbl_time, buf);
+        if (strcmp(lv_label_get_text(s_lbl_time), buf) != 0) lv_label_set_text(s_lbl_time, buf);
     }
     if (s_lbl_date && date_str) {
-        lv_label_set_text(s_lbl_date, date_str);
+        if (strcmp(lv_label_get_text(s_lbl_date), date_str) != 0) lv_label_set_text(s_lbl_date, date_str);
     }
     if (s_active_wf == 2 && s_dot_sec) {
         // Perimeter dot around ellipse (center 205, 251, rx=176, ry=206)
