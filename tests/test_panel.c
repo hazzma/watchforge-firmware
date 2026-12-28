@@ -42,6 +42,8 @@ static bool dm_get_double_tap_wake_en(void) {return false;}
 static bool display_wait_te(int ms) {assert(ms==40);return te_ok;}
 static void diag_rtc_trace(int s) {stage=s;}
 static void ui_aod_hide(void) {hides++;}
+static int direct_cancels;
+static bool wflauncher_cancel_direct_locked(bool sync_lvgl) {(void)sync_lvgl;direct_cancels++;return drain_ok;}
 #define ui_aod_show(...) ((void)0)
 #define ui_aod_update(...) ((void)0)
 #include "panel_under_test.inc"

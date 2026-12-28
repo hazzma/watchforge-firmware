@@ -45,6 +45,11 @@ bool wf_ld_is_active(const wf_ld_t *ld) {
     return ld && (ld->state == WF_LD_DRAGGING || ld->state == WF_LD_COASTING);
 }
 
+void wf_ld_mark_presented(wf_ld_t *ld, int32_t y) {
+    if (!ld) return;
+    ld->presented_y = y;
+}
+
 wf_ld_action_t wf_ld_touch(wf_ld_t *ld, bool pressed, int32_t x, int32_t y,
                            int32_t lvgl_scroll_y, uint32_t now_us,
                            int32_t *out_y) {
@@ -61,9 +66,11 @@ wf_ld_action_t wf_ld_touch(wf_ld_t *ld, bool pressed, int32_t x, int32_t y,
         if (ld->state == WF_LD_COASTING) {
             /* Re-touch during coast stops motion cleanly without opening an app. */
             ld->state = WF_LD_DRAGGING;
-            ld->start_scroll_y = ld->cur_scroll_y;
-            ld->pos_f = (float)ld->cur_scroll_y;
+            ld->start_scroll_y = ld->presented_y;
+            ld->cur_scroll_y = ld->presented_y;
+            ld->pos_f = (float)ld->presented_y;
             ld->suppress_click = true;
+            ld->reset_te_seq = true;
             ld->coast_stops++;
             if (out_y) *out_y = ld->cur_scroll_y;
             return WF_LD_ACT_STOP_COAST;
@@ -71,6 +78,7 @@ wf_ld_action_t wf_ld_touch(wf_ld_t *ld, bool pressed, int32_t x, int32_t y,
         ld->state = WF_LD_HOLDING;
         ld->start_scroll_y = clamp_i32(lvgl_scroll_y, 0, ld->max_scroll_y);
         ld->cur_scroll_y = ld->start_scroll_y;
+        ld->presented_y = ld->start_scroll_y;
         ld->pos_f = (float)ld->cur_scroll_y;
         ld->suppress_click = false;
         return WF_LD_ACT_NONE;
@@ -91,6 +99,7 @@ wf_ld_action_t wf_ld_touch(wf_ld_t *ld, bool pressed, int32_t x, int32_t y,
             if (ady >= WF_LD_VERT_CLAIM_PX && (float)ady > (float)adx * 1.15f) {
                 ld->state = WF_LD_DRAGGING;
                 ld->suppress_click = true;
+                ld->reset_te_seq = true;
                 ld->claims++;
                 int32_t target = elastic_map(ld->start_scroll_y - dy, ld->max_scroll_y);
                 ld->cur_scroll_y = target;
@@ -207,12 +216,15 @@ wf_ld_action_t wf_ld_step(wf_ld_t *ld, uint32_t now_us, int32_t *out_y) {
 
 int32_t wf_ld_cancel(wf_ld_t *ld) {
     if (!ld) return 0;
-    int32_t final_y = clamp_i32(ld->cur_scroll_y, 0, ld->max_scroll_y);
-    if (wf_ld_is_active(ld)) ld->cancels++;
+    int32_t final_y = clamp_i32(ld->presented_y, 0, ld->max_scroll_y);
+    if (ld->state != WF_LD_IDLE) ld->cancels++;
     ld->state = WF_LD_IDLE;
     ld->was_pressed = false;
+    ld->suppress_click = false;
+    ld->reset_te_seq = true;
     ld->vel_px_per_s = 0.0f;
     ld->cur_scroll_y = final_y;
+    ld->presented_y = final_y;
     ld->pos_f = (float)final_y;
     return final_y;
 }

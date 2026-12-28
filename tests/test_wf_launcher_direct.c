@@ -40,12 +40,13 @@ int main(void) {
     assert(wf_ld_touch(&ld, true, 100, 240, coast_y, 160000, &out_y) == WF_LD_ACT_STOP_COAST);
     assert(ld.coast_stops == 1 && ld.suppress_click && ld.state == WF_LD_DRAGGING);
 
-    /* 4. Cancel (e.g. sleep/mode switch mid-frame) clamps bounds cleanly */
-    ld.cur_scroll_y = -40;
+    /* 4. Cancel preserves last FULLY presented_y (never advances to unrendered cur_scroll_y) */
+    ld.presented_y = -40;
+    ld.cur_scroll_y = 200;
     int32_t fy = wf_ld_cancel(&ld);
-    assert(fy == 0 && ld.state == WF_LD_IDLE && ld.cancels == 1);
-    ld.cur_scroll_y = 600;
-    ld.state = WF_LD_DRAGGING;
+    assert(fy == 0 && ld.state == WF_LD_IDLE && ld.cancels == 1 && !ld.suppress_click);
+    ld.presented_y = 600;
+    ld.state = WF_LD_HOLDING;
     fy = wf_ld_cancel(&ld);
     assert(fy == 452 && ld.state == WF_LD_IDLE && ld.cancels == 2);
 

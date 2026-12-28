@@ -37,6 +37,7 @@ typedef struct {
     int32_t       start_y;
     int32_t       start_scroll_y;
     int32_t       cur_scroll_y;
+    int32_t       presented_y;     /* last FULLY presented offset (advances only after final drain) */
     int32_t       last_touch_y;
     uint32_t      last_touch_us;
     float         vel_px_per_s;   /* >0 scrolls content up (scroll_y increases) */
@@ -44,16 +45,23 @@ typedef struct {
     uint32_t      last_step_us;
     bool          was_pressed;
     bool          suppress_click;
+    bool          reset_te_seq;
     uint32_t      claims;
     uint32_t      coast_stops;
     uint32_t      yields_horiz;
     uint32_t      cancels;
     uint32_t      frames;
+    uint32_t      blit_fails;
+    uint32_t      te_timeouts;
+    uint32_t      submit_fails;
+    uint32_t      drain_fails;
+    uint32_t      stale_completions;
 } wf_ld_t;
 
 void wf_ld_init(wf_ld_t *ld);
 void wf_ld_set_max_scroll(wf_ld_t *ld, int32_t max_scroll_y);
 bool wf_ld_is_active(const wf_ld_t *ld);
+void wf_ld_mark_presented(wf_ld_t *ld, int32_t y);
 
 wf_ld_action_t wf_ld_touch(wf_ld_t *ld, bool pressed, int32_t x, int32_t y,
                            int32_t lvgl_scroll_y, uint32_t now_us,
