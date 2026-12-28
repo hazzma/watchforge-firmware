@@ -22,6 +22,7 @@ idf_component_register(
         "wf_swipe_arb.c"
         "wf_gfx_adapter.c"
         "wf_scroll_guard.c"
+        "wf_launcher_cache.c"
         ${UI_SRCS}
     INCLUDE_DIRS
         "."

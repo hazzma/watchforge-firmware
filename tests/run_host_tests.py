@@ -14,6 +14,7 @@ suites = {
     'wf_graphics': gfx,
     'wf_m37': ['main/wf_swipe_arb.c', 'main/wf_slide.c'] + gfx,
     'wf_scroll_guard': ['main/wf_scroll_guard.c'],
+    'wf_launcher_cache': ['main/wf_launcher_cache.c'],
     'display_tx': ['main/display_co5300.c'],
     'max17048': ['main/max17048.c'],
     'lsm6dso': ['main/lsm6dso.c'],

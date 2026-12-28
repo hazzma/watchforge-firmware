@@ -7,6 +7,7 @@
 #include "wf_gfx_adapter.h"
 #include "wf_row_bright.h"
 #include "wf_scroll_guard.h"
+#include "wf_launcher_cache.h"
 #include "touch_cst9217.h"
 #include "wifi_manager.h"
 #include "pwr_manager.h"
@@ -467,6 +468,18 @@ static wf_scroll_guard_t s_wf_sg;
 static volatile bool s_wfs_no_warm = false;
 static volatile bool s_wfs_req_diag = false;
 static volatile int  s_wf_scroll_req = -1;
+static wf_launcher_cache_t s_wf_lc;
+static volatile int  s_wf_lc_req = -1; /* 0=status, 1=off, 2=on, 3=rebuild */
+static bool          s_wf_lc_visual_applied = false;
+static uint32_t      s_wf_lc_content_rev = 1;
+static uint32_t      s_wf_lc_layout_rev = 1;
+static uint32_t      s_wf_lc_style_rev = 1;
+static uint32_t      s_wf_lc_theme_rev = 1;
+
+static void wflauncher_apply_visual_mode(bool cached);
+static bool wflauncher_build_now(void);
+static void wflauncher_draw_main_cb(lv_event_t *e);
+static void wflauncher_delete_cb(lv_event_t *e);
 
 #define WFS_SNAP_LOG_CAP 16
 typedef struct {
@@ -1840,6 +1853,43 @@ static void lvgl_display_task(void *pvParameters) {
                 wfs_scroll_print_ex(sreq == 2);
             }
         }
+        if (s_wf_lc_req >= 0 && !wfs_arb_is_busy(&s_wfs_arb)) {
+            int lreq = s_wf_lc_req;
+            s_wf_lc_req = -1;
+            if (lreq == 0) {
+                ui_wf_launcher_print_status();
+            } else if (xSemaphoreTake(lvgl_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                if (lreq == 1) {
+                    wf_lc_set_enabled(&s_wf_lc, false);
+                    wflauncher_apply_visual_mode(false);
+                    ui_wf_launcher_print_status();
+                } else if (lreq == 2) {
+                    wf_lc_set_enabled(&s_wf_lc, true);
+                    if (!s_wf_lc.ready) {
+                        (void)wflauncher_build_now();
+                    }
+                    if (s_wf_lc.ready) {
+                        wflauncher_apply_visual_mode(true);
+                    } else {
+                        wflauncher_apply_visual_mode(false);
+                    }
+                    ui_wf_launcher_print_status();
+                } else if (lreq == 3) {
+                    wf_lc_invalidate(&s_wf_lc, "manual_rebuild");
+                    (void)wflauncher_build_now();
+                    if (s_wf_lc.enabled && s_wf_lc.ready) {
+                        wflauncher_apply_visual_mode(true);
+                    } else {
+                        wflauncher_apply_visual_mode(false);
+                    }
+                    ui_wf_launcher_print_status();
+                }
+                xSemaphoreGive(lvgl_mutex);
+            } else {
+                /* Retry next loop iteration if mutex was busy */
+                s_wf_lc_req = lreq;
+            }
+        }
         if (s_wf_req_render_status) {
             s_wf_req_render_status = false;
             ui_wf_render_print_status();
@@ -2325,6 +2375,7 @@ void ui_integration_init(void) {
     ui_aod_init();
     wf_adapter_init_font_inter_med_28(&s_wf_font);
     wf_sg_init(&s_wf_sg);
+    wf_lc_init(&s_wf_lc);
     if (ui_tile_widgets_obj) {
         lv_obj_add_event_cb(ui_tile_widgets_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_BEGIN, (void *)(uintptr_t)WFS_TILE_WIDGETS);
         lv_obj_add_event_cb(ui_tile_widgets_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL, (void *)(uintptr_t)WFS_TILE_WIDGETS);
@@ -2336,6 +2387,8 @@ void ui_integration_init(void) {
         lv_obj_add_event_cb(ui_tile_launcher_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL, (void *)(uintptr_t)WFS_TILE_LAUNCHER);
         lv_obj_add_event_cb(ui_tile_launcher_obj, wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_END, (void *)(uintptr_t)WFS_TILE_LAUNCHER);
         lv_obj_add_event_cb(ui_tile_launcher_obj, wfs_tile_scroll_event_cb, LV_EVENT_DELETE, (void *)(uintptr_t)WFS_TILE_LAUNCHER);
+        lv_obj_add_event_cb(ui_tile_launcher_obj, wflauncher_draw_main_cb, LV_EVENT_DRAW_MAIN, NULL);
+        lv_obj_add_event_cb(ui_tile_launcher_obj, wflauncher_delete_cb, LV_EVENT_DELETE, NULL);
     }
     if (ui_notif_get_scroll_obj()) {
         lv_obj_add_event_cb(ui_notif_get_scroll_obj(), wfs_tile_scroll_event_cb, LV_EVENT_SCROLL_BEGIN, (void *)(uintptr_t)WFS_TILE_NOTIF);
@@ -3474,6 +3527,241 @@ bool ui_wf_scroll_request(const char *cmd) {
 
 void ui_wf_scroll_print_status(void) {
     wfs_scroll_print_ex(false);
+}
+
+static void *wflauncher_psram_alloc(size_t bytes, void *ctx) {
+    (void)ctx;
+    return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+static void wflauncher_psram_free(void *ptr, void *ctx) {
+    (void)ctx;
+    heap_caps_free(ptr);
+}
+
+static bool wflauncher_measure_spec(wf_lc_spec_t *out) {
+    if (!out || !ui_tile_launcher_obj) return false;
+    lv_area_t ta;
+    lv_obj_get_coords(ui_tile_launcher_obj, &ta);
+    lv_coord_t sy = lv_obj_get_scroll_y(ui_tile_launcher_obj);
+    int32_t w = LCD_W;
+    int32_t max_y2 = LCD_H;
+    uint32_t cnt = lv_obj_get_child_cnt(ui_tile_launcher_obj);
+    if (cnt == 0) return false;
+
+    for (uint32_t i = 0; i < cnt; i++) {
+        lv_obj_t *c = lv_obj_get_child(ui_tile_launcher_obj, i);
+        if (!c) continue;
+        lv_area_t ca;
+        lv_obj_get_coords(c, &ca);
+        int32_t ly2 = (int32_t)(ca.y2 - (ta.y1 - sy)) + 1;
+        if (ly2 > max_y2) max_y2 = ly2;
+    }
+    /* Match bottom padding (~24 px like top margin) */
+    int32_t h = max_y2 + 24;
+    if (h < LCD_H) h = LCD_H;
+    out->content_w = w;
+    out->content_h = h;
+    out->stride_px = w;
+    out->content_rev = s_wf_lc_content_rev;
+    out->layout_rev = s_wf_lc_layout_rev;
+    out->style_rev = s_wf_lc_style_rev;
+    out->theme_rev = s_wf_lc_theme_rev;
+    return true;
+}
+
+static void wflauncher_apply_visual_mode(bool cached) {
+    if (!ui_tile_launcher_obj) return;
+    if (s_wf_lc_visual_applied == cached) return;
+    uint32_t cnt = lv_obj_get_child_cnt(ui_tile_launcher_obj);
+    for (uint32_t i = 0; i < cnt; i++) {
+        lv_obj_t *c = lv_obj_get_child(ui_tile_launcher_obj, i);
+        if (!c) continue;
+        if (lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE)) {
+            if (cached) {
+                lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_bg_color(c, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_set_style_bg_opa(c, LV_OPA_30, LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_set_style_border_width(c, 1, LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_set_style_border_color(c, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_set_style_border_opa(c, LV_OPA_40, LV_PART_MAIN | LV_STATE_PRESSED);
+            } else {
+                lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_remove_local_style_prop(c, LV_STYLE_BG_COLOR, LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_remove_local_style_prop(c, LV_STYLE_BG_OPA, LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_remove_local_style_prop(c, LV_STYLE_BORDER_WIDTH, LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_remove_local_style_prop(c, LV_STYLE_BORDER_COLOR, LV_PART_MAIN | LV_STATE_PRESSED);
+                lv_obj_remove_local_style_prop(c, LV_STYLE_BORDER_OPA, LV_PART_MAIN | LV_STATE_PRESSED);
+            }
+        } else {
+            if (cached) lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_clear_flag(c, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    s_wf_lc_visual_applied = cached;
+    lv_obj_invalidate(ui_tile_launcher_obj);
+}
+
+static bool wflauncher_build_now(void) {
+    if (!ui_tile_launcher_obj) return false;
+    if (lv_obj_is_scrolling(ui_tile_launcher_obj) || lv_anim_get(ui_tile_launcher_obj, NULL) != NULL) {
+        s_wf_lc.last_reason = "busy_scroll";
+        return false;
+    }
+
+    wf_lc_spec_t spec;
+    if (!wflauncher_measure_spec(&spec)) {
+        s_wf_lc.last_reason = "unsupported_layout";
+        s_wf_lc.fallback_count++;
+        return false;
+    }
+    if (!wf_lc_prepare_buf(&s_wf_lc, &spec, wflauncher_psram_alloc, wflauncher_psram_free, NULL)) {
+        printf("[WFLAUNCHER] prepare failed: %s (w=%ld h=%ld)\n",
+               s_wf_lc.last_reason ? s_wf_lc.last_reason : "?",
+               (long)spec.content_w, (long)spec.content_h);
+        fflush(stdout);
+        return false;
+    }
+
+    bool prev_visual = s_wf_lc_visual_applied;
+    if (prev_visual) wflauncher_apply_visual_mode(false);
+
+    uint32_t t0 = (uint32_t)esp_timer_get_time();
+    memset(s_wf_lc.buf, 0x00, s_wf_lc.alloc_bytes);
+
+    lv_area_t ta;
+    lv_obj_get_coords(ui_tile_launcher_obj, &ta);
+    lv_coord_t sy = lv_obj_get_scroll_y(ui_tile_launcher_obj);
+    lv_coord_t base_y = (lv_coord_t)(ta.y1 - sy);
+    lv_area_t buf_area = {
+        .x1 = ta.x1,
+        .y1 = base_y,
+        .x2 = (lv_coord_t)(ta.x1 + spec.content_w - 1),
+        .y2 = (lv_coord_t)(base_y + spec.content_h - 1)
+    };
+
+    lv_disp_t *obj_disp = lv_obj_get_disp(ui_tile_launcher_obj);
+    if (!obj_disp || !obj_disp->driver) {
+        if (prev_visual) wflauncher_apply_visual_mode(true);
+        return false;
+    }
+    lv_disp_drv_t drv;
+    lv_disp_drv_init(&drv);
+    drv.hor_res = (lv_coord_t)spec.content_w;
+    drv.ver_res = (lv_coord_t)spec.content_h;
+    lv_disp_drv_use_generic_set_px_cb(&drv, LV_IMG_CF_TRUE_COLOR);
+
+    lv_disp_t fake_disp;
+    memset(&fake_disp, 0, sizeof(fake_disp));
+    fake_disp.driver = &drv;
+
+    lv_draw_ctx_t *draw_ctx = lv_mem_alloc(obj_disp->driver->draw_ctx_size);
+    if (!draw_ctx) {
+        s_wf_lc.last_reason = "draw_ctx_oom";
+        s_wf_lc.fallback_count++;
+        if (prev_visual) wflauncher_apply_visual_mode(true);
+        return false;
+    }
+    obj_disp->driver->draw_ctx_init(fake_disp.driver, draw_ctx);
+    fake_disp.driver->draw_ctx = draw_ctx;
+    draw_ctx->buf = (void *)s_wf_lc.buf;
+    draw_ctx->buf_area = &buf_area;
+    drv.draw_ctx = draw_ctx;
+
+    lv_disp_t *refr_ori = _lv_refr_get_disp_refreshing();
+    _lv_refr_set_disp_refreshing(&fake_disp);
+    uint32_t cnt = lv_obj_get_child_cnt(ui_tile_launcher_obj);
+    for (uint32_t i = 0; i < cnt; i++) {
+        lv_obj_t *c = lv_obj_get_child(ui_tile_launcher_obj, i);
+        if (!c || lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) continue;
+        lv_area_t ca, clip;
+        lv_obj_get_coords(c, &ca);
+        if (_lv_area_intersect(&clip, &ca, &buf_area)) {
+            draw_ctx->clip_area = &clip;
+            lv_obj_redraw(draw_ctx, c);
+        }
+    }
+    _lv_refr_set_disp_refreshing(refr_ori);
+    obj_disp->driver->draw_ctx_deinit(fake_disp.driver, draw_ctx);
+    lv_mem_free(draw_ctx);
+
+    uint32_t build_us = (uint32_t)esp_timer_get_time() - t0;
+    bool ok = wf_lc_publish(&s_wf_lc, &spec, build_us);
+    if (ok) {
+        printf("[WFLAUNCHER] built %ldx%ld (%zu B PSRAM) in %luus gen=%lu\n",
+               (long)spec.content_w, (long)spec.content_h, s_wf_lc.alloc_bytes,
+               (unsigned long)build_us, (unsigned long)s_wf_lc.generation);
+        fflush(stdout);
+    } else if (prev_visual) {
+        wflauncher_apply_visual_mode(false);
+    }
+    return ok;
+}
+
+static void wflauncher_draw_main_cb(lv_event_t *e) {
+    if (!s_wf_lc.enabled) return;
+    lv_obj_t *obj = lv_event_get_target(e);
+    if (!obj || obj != ui_tile_launcher_obj) return;
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!draw_ctx || !draw_ctx->buf || !draw_ctx->buf_area || !draw_ctx->clip_area) return;
+
+    wf_lc_spec_t exp;
+    bool layout_ok = wflauncher_measure_spec(&exp);
+    bool route_ok = (lv_scr_act() == ui_scr_main);
+    if (!wf_lc_validate_for_draw(&s_wf_lc, &exp, route_ok, layout_ok)) {
+        if (s_wf_lc_visual_applied) wflauncher_apply_visual_mode(false);
+        return;
+    }
+
+    lv_area_t ta;
+    lv_obj_get_coords(obj, &ta);
+    lv_coord_t sy = lv_obj_get_scroll_y(obj);
+    int32_t dst_stride_px = (int32_t)(draw_ctx->buf_area->x2 - draw_ctx->buf_area->x1 + 1);
+    (void)wf_lc_blit_rgb565(&s_wf_lc,
+                            (int32_t)sy,
+                            (int32_t)(draw_ctx->buf_area->x1 - ta.x1),
+                            (int32_t)(draw_ctx->buf_area->y1 - ta.y1),
+                            (int32_t)(draw_ctx->buf_area->x2 - ta.x1),
+                            (int32_t)(draw_ctx->buf_area->y2 - ta.y1),
+                            (int32_t)(draw_ctx->clip_area->x1 - ta.x1),
+                            (int32_t)(draw_ctx->clip_area->y1 - ta.y1),
+                            (int32_t)(draw_ctx->clip_area->x2 - ta.x1),
+                            (int32_t)(draw_ctx->clip_area->y2 - ta.y1),
+                            (uint16_t *)draw_ctx->buf,
+                            dst_stride_px,
+                            0x0000U);
+}
+
+static void wflauncher_delete_cb(lv_event_t *e) {
+    (void)e;
+    s_wf_lc_visual_applied = false;
+    wf_lc_free(&s_wf_lc, wflauncher_psram_free, NULL);
+}
+
+bool ui_wf_launcher_request(const char *cmd) {
+    if (!cmd) return false;
+    if (strcmp(cmd, "status") == 0) { s_wf_lc_req = 0; return true; }
+    if (strcmp(cmd, "off") == 0)    { s_wf_lc_req = 1; return true; }
+    if (strcmp(cmd, "on") == 0)     { s_wf_lc_req = 2; return true; }
+    if (strcmp(cmd, "rebuild") == 0){ s_wf_lc_req = 3; return true; }
+    return false;
+}
+
+void ui_wf_launcher_print_status(void) {
+    printf("[WFLAUNCHER] en=%d ready=%d vis=%d size=%ldx%ld alloc=%zuB gen=%lu build=%luus builds=%lu hits=%lu fb=%lu reason=%s psram_free=%zu\n",
+           s_wf_lc.enabled ? 1 : 0,
+           s_wf_lc.ready ? 1 : 0,
+           s_wf_lc_visual_applied ? 1 : 0,
+           (long)s_wf_lc.spec.content_w, (long)s_wf_lc.spec.content_h,
+           s_wf_lc.alloc_bytes,
+           (unsigned long)s_wf_lc.generation,
+           (unsigned long)s_wf_lc.build_us,
+           (unsigned long)s_wf_lc.build_count,
+           (unsigned long)s_wf_lc.hit_count,
+           (unsigned long)s_wf_lc.fallback_count,
+           s_wf_lc.last_reason ? s_wf_lc.last_reason : "?",
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    fflush(stdout);
 }
 
 
